@@ -161,12 +161,28 @@ inline std::unordered_set<uint32> const& ProtectedAreaIds()
     return ids;
 }
 
+inline bool IsDemonHunterStarterMap(uint32 mapId)
+{
+    return mapId == 1481 || mapId == 1468; // Mardum and Wardens' Prison
+}
+
+inline bool IsDemonHunterStarterBot(Player* player)
+{
+    return player->IsInWorld() && IsDemonHunterStarterMap(player->GetMapId()) && player->IsPlayerBot();
+}
+
 inline bool IsProtected(Unit const* unit)
 {
     if (!unit || !unit->IsInWorld())
         return false;
     Map const* map = unit->FindMap();
-    if (!map || map->IsDungeon() || map->IsBattlegroundOrArena())
+    if (!map || map->IsBattlegroundOrArena())
+        return false;
+
+    if (IsDemonHunterStarterMap(unit->GetMapId()))
+        return true;
+
+    if (map->IsDungeon())
         return false;
     // Do not cache an empty store if called during early initialization.
     if (!sAreaTableStore.GetNumRows())

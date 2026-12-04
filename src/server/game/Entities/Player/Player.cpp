@@ -67,6 +67,7 @@
 #include "Group.h"
 #include "GroupMgr.h"
 #include "Guild.h"
+#include "FelsoriaQuestHubPvP.h"
 #include "GuildMgr.h"
 #include "InstancePackets.h"
 #include "InstanceSaveMgr.h"
@@ -96,6 +97,7 @@
 #include "MoveSpline.h"
 #include "MoveSplineInit.h"
 #include "MotionMaster.h"
+#include <atomic>
 #include <cmath>
 #include "PlayerDefines.h"
 #include "QuestData.h"
@@ -10456,11 +10458,13 @@ void Player::UpdateArea(uint32 newArea)
 
     // previously this was in UpdateZone (but after UpdateArea) so nothing will break
     pvpInfo.inNoPvPArea = false;
-    if (area && area->IsSanctuary() && !InFFAPvPArea())    // in sanctuary
+    bool const dhStarterBot = FelsoriaQuestHubPvP::IsDemonHunterStarterBot(this);
+    if (dhStarterBot || (area && area->IsSanctuary() && !InFFAPvPArea()))
     {
         SetByteFlag(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_PVP_FLAG, UNIT_BYTE2_FLAG_SANCTUARY);
         pvpInfo.inNoPvPArea = true;
-        CombatStopWithPets();
+        if (!dhStarterBot)
+            CombatStopWithPets();
     }
     else
         RemoveByteFlag(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_PVP_FLAG, UNIT_BYTE2_FLAG_SANCTUARY);
@@ -28961,7 +28965,22 @@ void Player::UpdateHomebindTime(uint32 time)
 
 void Player::UpdatePvPState(bool onlyFFA)
 {
-    if (InFFAPvPArea())
+    if (FelsoriaQuestHubPvP::IsDemonHunterStarterBot(this))
+    {
+        pvpInfo.inFFAPvPArea = false;
+        pvpInfo.inHostileArea = false;
+        pvpInfo.inNoPvPArea = true;
+        SetByteFlag(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_PVP_FLAG, UNIT_BYTE2_FLAG_SANCTUARY);
+        if (IsPvP())
+            UpdatePvP(false, true);
+
+        static std::atomic<bool> mardumLogged{false};
+        static std::atomic<bool> prisonLogged{false};
+        std::atomic<bool>& logged = GetMapId() == 1481 ? mardumLogged : prisonLogged;
+        if (!logged.load(std::memory_order_relaxed) && !logged.exchange(true, std::memory_order_relaxed))
+            TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "FELSORIA_DH_BOT_PVP_V2 map=%u", GetMapId());
+    }
+    else if (InFFAPvPArea())
     {
         pvpInfo.inFFAPvPArea = true;
         pvpInfo.inHostileArea = true;
@@ -29015,6 +29034,8 @@ void Player::SetPvP(bool state)
 
 void Player::UpdatePvP(bool state, bool override)
 {
+    if (state && FelsoriaQuestHubPvP::IsDemonHunterStarterBot(this))
+        state = false;
     SetPvP(state);
     if (!state || override)
         pvpInfo.endTimer = 0;
