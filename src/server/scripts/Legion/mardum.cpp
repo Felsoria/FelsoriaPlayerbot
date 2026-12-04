@@ -31,33 +31,16 @@ public:
     sceneTrigger_dh_init() : SceneTriggerScript("sceneTrigger_dh_init")
     {}
 
-    enum data
-    {
-        NPC_CONV = 705,
-        SPELL_CUEILLIDANTH = 191667,
-    };
+    enum { CONVERSATION_ILLIDAN_CUE = 705 };
 
     bool OnTrigger(Player* player, SpellScene const* /*trigger*/, std::string type) override
     {
-        if (type == "CUEILLIDANTH")
+        if (type == "CUEILLIDANTH" && !player->GetQuestRewardStatus(40076) &&
+            player->GetQuestStatus(40076) != QUEST_STATUS_COMPLETE)
         {
-            // Felsoria - Mardum Illidan intro only once per character
-            // Quest 40076 is a TRACKING quest, so it is automatically rewarded on completion.
-            if (player->GetQuestRewardStatus(40076) ||
-                player->GetQuestStatus(40076) == QUEST_STATUS_COMPLETE)
-                return true;
-
-            //player->CastSpell(player, CUEILLIDANTH, false);
             Conversation* conversation = new Conversation;
-            if (!conversation->CreateConversation(sObjectMgr->GetGenerator<HighGuid::Conversation>()->Generate(), NPC_CONV, player, NULL, *player))
+            if (!conversation->CreateConversation(sObjectMgr->GetGenerator<HighGuid::Conversation>()->Generate(), CONVERSATION_ILLIDAN_CUE, player, nullptr, *player))
                 delete conversation;
-            player->CompleteQuest(40076);
-
-            // Felsoria Pack47 - refresh phase after DH intro
-            // Phase 7000 is now allowed only after Q40076 is rewarded.
-            PhaseUpdateData introPhaseUpdate;
-            introPhaseUpdate.AddQuestUpdate(40076);
-            player->GetPhaseMgr().NotifyConditionChanged(introPhaseUpdate);
         }
         return true;
     }
