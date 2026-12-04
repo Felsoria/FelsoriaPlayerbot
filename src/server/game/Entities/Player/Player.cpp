@@ -36964,6 +36964,8 @@ void Player::SceneCompleted(uint32 instance)
     if (data == m_sceneInstanceID.end())
         return;
 
+    bool const mardumIntroScene = data->second == 1106 && GetMapId() == 1481 && getClass() == CLASS_DEMON_HUNTER;
+
     // FELSORIA_BANNER_CLEANUP_V1
     bool felsoriaBannerScene = data->second == 1116 && GetMapId() == 1481;
     if (felsoriaBannerScene)
@@ -36976,9 +36978,8 @@ void Player::SceneCompleted(uint32 instance)
     // Triger some events at complete scene.
     TrigerScene(instance, "complete");
 
-    // Felsoria Mardum Fix3: authoritative intro completion fallback.
-    // Only advance after the client reports the end (or Skip) of scene 1106.
-    if (GetMapId() == 1481 && getClass() == CLASS_DEMON_HUNTER && data->second == 1106)
+    // The Illidari inside the scene make way for the phased quest givers at the end or on Skip.
+    if (mardumIntroScene)
     {
         if (!GetQuestRewardStatus(40076) && GetQuestStatus(40076) != QUEST_STATUS_COMPLETE)
             CompleteQuest(40076);
@@ -37020,6 +37021,9 @@ void Player::SceneCompleted(uint32 instance)
             }
         }
     }
+
+    if (mardumIntroScene)
+        m_sceneInstanceID.erase(instance);
 
     if (felsoriaBannerScene)
     {
