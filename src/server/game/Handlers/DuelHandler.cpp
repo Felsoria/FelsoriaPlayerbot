@@ -27,10 +27,11 @@ void WorldSession::HandleDuelResponse(WorldPackets::Duel::DuelResponse& packet)
 
         auto dueler = ObjectAccessor::FindPlayer(_player->duel->opponent);
 
-        if (!dueler)
+        if (!dueler || !dueler->duel || dueler->duel->opponent != _player->GetGUID() ||
+            dueler->duel->arbiter != arbiter->GetGUID())
             return;
 
-        if (_player->duel->arbiter != arbiter->GetGUID())
+        if (_player->duel->arbiter != arbiter->GetGUID() || _player->duel->state == DUEL_COMPLETED)
             return;
 
         if (packet.Accepted)
@@ -44,6 +45,9 @@ void WorldSession::HandleDuelResponse(WorldPackets::Duel::DuelResponse& packet)
             TC_LOG_DEBUG(LOG_FILTER_NETWORKIO, "Player 1 is: %s (%s)", _player->GetGUID().ToString().c_str(), _player->GetName());
             TC_LOG_DEBUG(LOG_FILTER_NETWORKIO, "Player 2 is: %s (%s)", dueler->GetGUID().ToString().c_str(), dueler->GetName());
 
+            bool const botDuel = IsBotSession() && !dueler->IsPlayerBot();
+            _player->duel->isBotDuel = botDuel;
+            dueler->duel->isBotDuel = botDuel;
             _player->SendDuelCountdown(_player->duel->countdownTimer);
             dueler->SendDuelCountdown(dueler->duel->countdownTimer);
 

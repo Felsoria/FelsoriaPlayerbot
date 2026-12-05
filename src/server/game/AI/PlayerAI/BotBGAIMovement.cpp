@@ -2726,6 +2726,24 @@ void BotBGAIMovement::MovementToAIWP(float offset)
 }
 void BotBGAIMovement::MovementTo(float x, float y, float z, float offset /* = 0 */)
 {
+    if (m_DuelAI)
+    {
+        Position center;
+        if (!m_DuelAI->GetDuelCenterPosition(center))
+            return;
+
+        float const distance = center.GetExactDist(x, y, z);
+        if (distance > BotDuelAI::DuelMovementRadius)
+        {
+            // Leave room for the ground-height correction at the edge.
+            float const fraction = (BotDuelAI::DuelMovementRadius - 1.0f) / distance;
+            x = center.GetPositionX() + (x - center.GetPositionX()) * fraction;
+            y = center.GetPositionY() + (y - center.GetPositionY()) * fraction;
+            z = center.GetPositionZ() + (z - center.GetPositionZ()) * fraction;
+        }
+        offset = 0.0f;
+    }
+
 	if (m_BGAI && m_BGAI->IsNotSelect(m_Player))
 		return;
     // Let a short idle walking leg finish before selecting the next bend.
@@ -2840,6 +2858,13 @@ void BotBGAIMovement::MovementTo(float x, float y, float z, float offset /* = 0 
 
 void BotBGAIMovement::MovementTo(ObjectGuid guid, float offset /* = 0 */)
 {
+    if (m_DuelAI)
+    {
+        if (Unit* target = ObjectAccessor::GetUnit(*m_Player, guid))
+            MovementTo(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
+        return;
+    }
+
     if (Player* carrier = GetWSGEscortCarrier())
     {
         if (guid == carrier->GetGUID())
@@ -2988,6 +3013,13 @@ void BotBGAIMovement::MovementTo(ObjectGuid guid, float offset /* = 0 */)
 
 void BotBGAIMovement::MovementToTarget()
 {
+    if (m_DuelAI)
+    {
+        if (Unit* target = m_Player->GetSelectedUnit())
+            MovementTo(target->GetGUID());
+        return;
+    }
+
     if (m_BGAI && m_Player->GetMapId()==30) {
         if (Unit* target=m_Player->GetSelectedUnit())
             MoveAVGroundTo(target->GetPositionX(),target->GetPositionY(),target->GetPositionZ());
@@ -3109,6 +3141,26 @@ void BotBGAIMovement::ApplyFinishPath(PathParameter* pathParam)
     {
         m_MovementTick = 0;
         return;
+    }
+    if (m_DuelAI)
+    {
+        Position center;
+        if (!m_DuelAI->GetDuelCenterPosition(center))
+            return;
+
+        // Navmesh detours can leave the ring even when the requested point is inside.
+        // Permit an inward path if a player's knockback took the bot outside.
+        float const limit = BotDuelAI::DuelMovementRadius * BotDuelAI::DuelMovementRadius;
+        float previousDistance = center.GetExactDistSq(&m_Player->GetPosition());
+        for (auto const& point : pathParam->finishPaths)
+        {
+            float const distance = center.GetExactDistSq(point.x, point.y, point.z);
+            if (!std::isfinite(distance) || distance > std::max(limit, previousDistance))
+                return;
+            previousDistance = distance;
+        }
+        if (previousDistance > limit)
+            return;
     }
     lastPathfindSure = 0;
     if (Unit* vehicle = m_Player->GetVehicleBase())

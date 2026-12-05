@@ -217,6 +217,8 @@ inline bool IsBlocked(Unit const* attacker, Unit const* target)
     if (attackerOwner->InBattleground() || targetOwner->InBattleground() ||
         attackerOwner->InArena() || targetOwner->InArena())
         return false;
+    if (attackerOwner->IsBotDuelCombatBlocked(*targetOwner) || targetOwner->IsBotDuelCombatBlocked(*attackerOwner))
+        return true;
     // World bots leaving a graveyard cannot participate in PvP in either direction.
     if (attackerOwner->IsLeavingWorldBotGraveyard() || targetOwner->IsLeavingWorldBotGraveyard())
         return true;

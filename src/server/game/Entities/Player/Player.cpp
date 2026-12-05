@@ -1676,6 +1676,7 @@ void Player::Update(uint32 p_time)
     UpdateDuelFlag(p_time);
 
     CheckDuelDistance();
+    UpdateBotDuelCeasefire();
 
     UpdateAfkReport(now);
 
@@ -10662,10 +10663,29 @@ bool Player::IsOutdoorPvPActive()
     //return isAlive() && !HasInvisibilityAura() && !HasStealthAura() && IsPvP() && !HasUnitMovementFlag(MOVEMENTFLAG_FLYING) && !isInFlight();
 }
 
+bool Player::IsBotDuelCombatBlocked(Player const& opponent) const
+{
+    if (duel && duel->isBotDuel && duel->opponent == opponent.GetGUID())
+        return duel->state != DUEL_STARTED;
+
+    return m_botDuelFormerOpponent == opponent.GetGUID();
+}
+
+void Player::UpdateBotDuelCeasefire()
+{
+    // Keep in-flight duel effects blocked and let the bot disengage before normal world PvP resumes.
+    if (m_botDuelFormerOpponent.IsEmpty() || getMSTimeDiff(m_botDuelEndedAt, getMSTime()) < 10000)
+        return;
+
+    Player const* opponent = ObjectAccessor::GetPlayer(*this, m_botDuelFormerOpponent);
+    if (!opponent || !IsWithinDistInMap(opponent, 50.0f))
+        m_botDuelFormerOpponent.Clear();
+}
+
 //If players are too far away from the duel flag... they lose the duel
 void Player::CheckDuelDistance()
 {
-    if (!duel)
+    if (!duel || (duel->isBotDuel && duel->state != DUEL_STARTED))
         return;
 
     if (GameObject* arbiter = GetMap()->GetGameObject(duel->arbiter))
@@ -10699,11 +10719,50 @@ void Player::DuelComplete(DuelCompleteType type)
         return;
 
     Player* dueler = ObjectAccessor::FindPlayer(duel->opponent);
-
-    if (!dueler)
+    bool const botDuel = duel->isBotDuel;
+    if (!dueler || !dueler->duel || dueler->duel->opponent != GetGUID() || dueler->duel->arbiter != duel->arbiter)
+    {
+        if (botDuel || IsPlayerBot())
+        {
+            m_duelLock = true;
+            duel->state = DUEL_COMPLETED;
+            if (IsPlayerBot())
+            {
+                m_botDuelFormerOpponent = duel->opponent;
+                m_botDuelEndedAt = getMSTime();
+            }
+            CombatStopWithPets(true);
+            if (duel->initiator == GetGUID())
+                if (Map* map = FindMap())
+                    if (GameObject* flag = map->GetGameObject(duel->arbiter))
+                        RemoveGameObject(flag, true);
+            DisablePvpRules();
+            SetGuidValue(PLAYER_FIELD_DUEL_ARBITER, ObjectGuid::Empty);
+            SetUInt32Value(PLAYER_FIELD_DUEL_TEAM, 0);
+            delete duel;
+            duel = nullptr;
+            WorldPackets::Duel::DuelComplete complete;
+            complete.Started = false;
+            SendDirectMessage(complete.Write());
+            m_duelLock = false;
+        }
         return;
+    }
 
     m_duelLock = true;
+    if (botDuel)
+    {
+        duel->state = dueler->duel->state = DUEL_COMPLETED;
+        Player* bot = IsPlayerBot() ? this : dueler;
+        bot->m_botDuelFormerOpponent = bot->duel->opponent;
+        bot->m_botDuelEndedAt = getMSTime();
+        bot->SetSelection(ObjectGuid::Empty);
+        bot->GetMotionMaster()->Clear();
+        bot->StopMoving();
+        CombatStopWithPets(true);
+        dueler->CombatStopWithPets(true);
+    }
+
     TC_LOG_DEBUG(LOG_FILTER_UNITS, "Duel Complete: WinnerName %s, BeatenName %s", dueler->GetName(), GetName());
 
     // Remove Duel Flag object
@@ -10718,8 +10777,8 @@ void Player::DuelComplete(DuelCompleteType type)
         WorldPackets::Duel::DuelWinner duelWinner;
         duelWinner.BeatenName = GetName();
         duelWinner.WinnerName = dueler->GetName();
-        duelWinner.BeatenVirtualRealmAddress = GetVirtualRealmAddress();
-        duelWinner.WinnerVirtualRealmAddress = GetVirtualRealmAddress();
+        duelWinner.BeatenVirtualRealmAddress = sWorld->GetFelsoriaBotRealmAddress(GetGUID());
+        duelWinner.WinnerVirtualRealmAddress = sWorld->GetFelsoriaBotRealmAddress(dueler->GetGUID());
         duelWinner.Fled = (type == DUEL_FLED);
         SendMessageToSet(duelWinner.Write(), true);
     }
@@ -10775,12 +10834,22 @@ void Player::DuelComplete(DuelCompleteType type)
         dueler->SendDirectMessage(duelCompletedPacket);
 
     /* remove auras */
-    ObjectGuid myGuid = GetGUID();
+    auto isDuelAura = [botDuel](Aura const* aura, Player* caster)
+    {
+        if (!aura)
+            return false;
+        if (aura->GetCasterGUID() == caster->GetGUID())
+            return true;
+        if (botDuel)
+            if (Unit* unit = ObjectAccessor::GetUnit(*caster, aura->GetCasterGUID()))
+                return unit->GetAffectingPlayer() == caster;
+        return false;
+    };
     AuraApplicationMap &itsAuras = dueler->GetAppliedAuras();
     for (AuraApplicationMap::iterator i = itsAuras.begin(); i != itsAuras.end();)
     {
         Aura const* aura = i->second->GetBase();
-        if (!i->second->IsPositive() && aura->GetCasterGUID() == myGuid/* && aura->GetApplyTime() >= duel->startTime*/)
+        if (!i->second->IsPositive() && isDuelAura(aura, this))
             dueler->RemoveAura(i);
         else
             ++i;
@@ -10790,7 +10859,7 @@ void Player::DuelComplete(DuelCompleteType type)
     for (AuraApplicationMap::iterator i = myAuras.begin(); i != myAuras.end();)
     {
         Aura const* aura = i->second->GetBase();
-        if (aura && !i->second->IsPositive() && aura->GetCasterGUID() == dueler->GetGUID()/* && aura->GetApplyTime() >= duel->startTime*/)
+        if (!i->second->IsPositive() && isDuelAura(aura, dueler))
             RemoveAura(i);
         else
             ++i;
@@ -26816,8 +26885,14 @@ void Player::UpdateDuelFlag(uint32 diff)
     {
         Player* dueler = ObjectAccessor::FindPlayer(duel->opponent);
 
-        if (!dueler)
+        if (!dueler || !dueler->duel || dueler->duel->opponent != GetGUID() ||
+            dueler->duel->arbiter != duel->arbiter || dueler->duel->state != DUEL_COUNTDOWN ||
+            (duel->isBotDuel && (dueler->FindMap() != FindMap() || !InSamePhase(dueler))))
+        {
+            if (duel->isBotDuel)
+                DuelComplete(DUEL_INTERRUPTED);
             return;
+        }
 
         sScriptMgr->OnPlayerDuelStart(this, dueler);
 

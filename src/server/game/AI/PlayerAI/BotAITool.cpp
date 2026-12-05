@@ -10,6 +10,8 @@
 #include "Group.h"
 #include "BotBGAIMovement.h"
 #include "Language.h"
+#include "DuelPackets.h"
+#include "WorldPacket.h"
 #include "Guild.h"
 #include "SpellAuras.h"
 #include "WorldSession.h"
@@ -3225,40 +3227,39 @@ bool BotAIRecordCastSpell::MatchCastRecord(Unit* pTarget, uint32 spellID, uint32
 
 bool BotAICheckDuel::CheckDuel()
 {
-	if (!me->duel)
-		return false;
-	DuelInfo* duel = me->duel;
-	if (duel->state == DUEL_COMPLETED || duel->state == DUEL_STARTED)
-		return false;
+    DuelInfo const* duel = me->duel;
+    if (!duel || duel->state != DUEL_NOT_STARTED || duel->initiator == me->GetGUID() ||
+        !me->IsInWorld() || me->IsBeingTeleported() || me->IsChangeMap() || !me->IsSettingFinish())
+        return false;
 
-	Player *player = ObjectAccessor::FindPlayer(duel->initiator);
-	if (!player || player->IsPlayerBot())
-	{
-		BotUtility::TryCancelDuel(me);
-		return false;
-	}
-	if (!duel->opponent || duel->opponent == me->GetGUID())
-	{
-		BotUtility::TryCancelDuel(me);
-		return false;
-	}
-	if (me->isInCombat() || !me->IsInWorld() || !me->IsSettingFinish() ||
-		me->GetMap()->IsDungeon() || me->isUsingLfg() || me->InBattleground() || me->InArena())
-	{
-		BotUtility::TryCancelDuel(me);
-		return false;
-	}
+    WorldSession* session = me->GetSession();
+    Player* opponent = ObjectAccessor::GetPlayer(*me, duel->opponent);
+    if (!session || !session->IsBotSession() || session->HasSchedules() || !opponent ||
+        opponent->IsPlayerBot() || duel->initiator != opponent->GetGUID() || !me->isAlive() ||
+        !opponent->duel || opponent->duel->opponent != me->GetGUID() || opponent->duel->arbiter != duel->arbiter ||
+        !me->GetMap()->GetGameObject(duel->arbiter) || !opponent->isAlive() || me->isInCombat() || opponent->isInCombat() ||
+        !me->InSamePhase(opponent) || !me->InSamePhaseId(opponent) || duel->isMounted ||
+        me->GetMap()->IsDungeon() || me->isUsingLfg() || me->InBattleground() || me->InArena() ||
+        me->IsLeavingWorldBotGraveyard() || opponent->IsLeavingWorldBotGraveyard() ||
+        FelsoriaQuestHubPvP::IsProtected(me) || FelsoriaQuestHubPvP::IsProtected(opponent))
+    {
+        BotUtility::TryCancelDuel(me);
+        return false;
+    }
 
-	WorldSession* pSession = me->GetSession();
-	if (!pSession || pSession->HasSchedules())
-	{
-		BotUtility::TryCancelDuel(me);
-		return false;
-	}
-	//WorldPacket cmd(1);
-	//cmd << me->GetGUID();
-	//pSession->HandleDuelAcceptedOpcode(cmd);
-	return true;
+    WorldPacket packet(CMSG_DUEL_RESPONSE);
+    WorldPackets::Duel::DuelResponse response(std::move(packet));
+    response.ArbiterGUID = duel->arbiter;
+    response.Accepted = true;
+    session->HandleDuelResponse(response);
+    if (!me->duel || me->duel->state != DUEL_COUNTDOWN)
+        return false;
+
+    me->CombatStopWithPets(true);
+    me->RemoveAurasByType(SPELL_AURA_MOUNTED);
+    me->GetMotionMaster()->Clear();
+    me->StopMoving();
+    return true;
 }
 
 void BotAIGroupLeader::ProcessGroupLeader()

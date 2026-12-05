@@ -46,6 +46,8 @@ public:
 
 	BotBGAIMovement* GetAIMovement() { return m_Movement; }
 	bool IsNotSelect(Unit* pTarget);
+    static constexpr float DuelMovementRadius = 39.0f;
+    bool GetDuelCenterPosition(Position& center) const;
 
 protected:
     PvpLegionRotation m_PvpRotation;
@@ -62,7 +64,6 @@ protected:
 	uint32 FindMaxRankSpellByExist(uint32 spellID);
 	uint32 FindPetMaxRankSpellByExist(uint32 spellID);
 	Unit* GetDuelEnemy();
-	Position GetDuelCenterPosition();
 	void ProcessHealth();
 	void ProcessCombat(Unit* pTarget);
 	void ChaseTarget(Unit* pTarget, bool isMelee, float range = 5.0f);

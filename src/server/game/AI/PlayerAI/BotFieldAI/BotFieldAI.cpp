@@ -102,6 +102,12 @@ BotFieldAI::~BotFieldAI()
 
 void BotFieldAI::UpdateAI(uint32 diff)
 {
+    if (me->duel && m_CheckDuel.CheckDuel())
+    {
+        PlayerBotMgr::SwitchPlayerBotAI(me, PBAIT_DUEL, true);
+        return;
+    }
+
     // FELSORIA_DH_DUMMY_LIMIT_V1: release surplus trainers before cast/idle returns.
     if (FelsoriaDHDummyLimit::Enforce(me, m_Movement))
     {
@@ -589,8 +595,6 @@ bool BotFieldAI::NonCombatProcess()
 {
 	{
 		std::lock_guard<std::mutex> lock(m_ItemLock);
-		if (m_CheckDuel.CheckDuel())
-			sPlayerBotMgr->SwitchPlayerBotAI(me, PlayerBotAIType::PBAIT_DUEL, true);
 		m_CheckSetting.UpdateCheckSetting();
 		//m_Guild.UpdateGuildProcess();
 		if (m_AITrade.ProcessTrade())

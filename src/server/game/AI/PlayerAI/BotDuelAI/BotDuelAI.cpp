@@ -72,6 +72,9 @@ void BotDuelAI::EachTick()
 
 void BotDuelAI::UpdateAI(uint32 diff)
 {
+    if (!me->IsInWorld() || me->IsBeingTeleported() || me->IsChangeMap())
+        return;
+
 	m_UpdateTick -= diff;
 
 	if (m_UpdateTick <= 0)
@@ -221,22 +224,8 @@ void BotDuelAI::ChaseTarget(Unit* pTarget, bool isMelee, float range)
 			//me->GetMotionMaster()->MovePoint(0, pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ());
 		}
 	}
-	else
-	{
-		//if (me->isInBack(pTarget) && !IsNotMovement())// (fabsf(selfAngle) > M_PI_4)
-		//{
-		//	Movement::MoveSplineInit init(me);
-		//	init.MoveTo(me->GetPositionX(), me->GetPositionY(), me->GetPositionZMinusOffset());
-		//	init.SetFacing(pTarget);
-		//	init.SetOrientationFixed(true);
-		//	init.Launch();
-		//}
-		//else// if (!IsNotMovement())
-		{
-			me->GetMotionMaster()->Clear();
-			me->GetMotionMaster()->MoveChase(pTarget, range);
-		}
-	}
+    else if (me->GetDistance(pTarget) > range)
+        m_Movement->MovementTo(pTarget->GetGUID());
 }
 
 NearObjectList BotDuelAI::SearchGameObject(float range)
@@ -410,14 +399,12 @@ void BotDuelAI::SettingPetAutoCastSpell(uint32 spellID, bool autoCast)
 
 Unit* BotDuelAI::GetDuelEnemy()
 {
-	DuelInfo* duel = me->duel;
-	if (!duel || duel->state == DuelState::DUEL_COMPLETED)
-	{
-		return NULL;
-	}
-	Unit* pSelect = ObjectAccessor::FindUnit(duel->opponent);
-	if (!pSelect)
-		return NULL;
+    if (!DuelIsStart())
+        return nullptr;
+    Player* pSelect = ObjectAccessor::GetPlayer(*me, me->duel->opponent);
+    if (!pSelect || !pSelect->duel || pSelect->duel->arbiter != me->duel->arbiter ||
+        pSelect->duel->state != DUEL_STARTED || !me->InSamePhase(pSelect))
+        return nullptr;
 	if (!IsNotSelect(pSelect) && !IsInvincible(pSelect) &&
 		!TargetIsStealth(pSelect->ToPlayer()))
 	{
@@ -427,19 +414,29 @@ Unit* BotDuelAI::GetDuelEnemy()
 	return NULL;
 }
 
-Position BotDuelAI::GetDuelCenterPosition()
+bool BotDuelAI::GetDuelCenterPosition(Position& center) const
 {
-	if (!me->duel || !me->IsInWorld())
-		return me->GetPosition();
-	ObjectGuid duelFlagGUID = me->GetGuidValue(PLAYER_FIELD_DUEL_ARBITER);
-	GameObject* obj = me->GetMap()->GetGameObject(duelFlagGUID);
-	if (!obj)
-		return me->GetPosition();
-	return obj->GetPosition();
+    if (!me->duel || me->duel->state != DUEL_STARTED || !me->IsInWorld())
+        return false;
+    GameObject* flag = me->GetMap()->GetGameObject(me->duel->arbiter);
+    if (!flag)
+        return false;
+    center = flag->GetPosition();
+    return true;
 }
 
 void BotDuelAI::UpdateBotAI(uint32 diff)
 {
+    Position center;
+    if (GetDuelCenterPosition(center) && center.GetExactDist(&me->GetPosition()) > DuelMovementRadius &&
+        !me->HasUnitState(UNIT_STATE_CASTING | UNIT_STATE_FLEEING | UNIT_STATE_CONFUSED | UNIT_STATE_STUNNED) &&
+        !IsNotMovement())
+    {
+        m_Flee.Clear();
+        m_Movement->MovementTo(center.GetPositionX(), center.GetPositionY(), center.GetPositionZ());
+        return;
+    }
+
     if(me->HasUnitState(UNIT_STATE_CASTING) && PvpLegionRotation::Applicable(me,GetDuelEnemy()))
         BotUtility::TryCombatInterrupt(me,GetDuelEnemy(),m_Movement);
 	if (PvpLegionRotation::Applicable(me, me->GetSelectedUnit())) BotDuelAI::EachTick();
@@ -498,11 +495,6 @@ void BotDuelAI::ResetBotAI()
 		me->SetStandState(UNIT_STAND_STATE_STAND);
 
 	BotCommon_ClearAllCtrl = FindMaxRankSpellByExist(59752);
-	if (BotCommon_ClearAllCtrl == 0)
-	{
-		me->learnSpell(59752, false);
-		BotCommon_ClearAllCtrl = FindMaxRankSpellByExist(59752);
-	}
 	m_CastRecords.ClearRecordSpell();
 }
 
@@ -541,11 +533,27 @@ bool BotDuelAI::TryUpMount()
 
 bool BotDuelAI::TryFinishDuel()
 {
-	if (!me->duel || me->duel->state == DuelState::DUEL_COMPLETED || !me->duel->opponent || !me->duel->initiator)
-	{
-		m_Movement->ClearMovement();
-		me->SetSelection(ObjectGuid::Empty);
-		me->AttackStop();
+    if (me->duel && me->duel->isBotDuel)
+    {
+        if (me->duel->state != DUEL_COMPLETED)
+        {
+            Player* opponent = ObjectAccessor::GetPlayer(*me, me->duel->opponent);
+            if (!opponent || !opponent->duel || opponent->duel->arbiter != me->duel->arbiter ||
+                !me->InSamePhase(opponent) || !me->GetMap()->GetGameObject(me->duel->arbiter))
+            {
+                me->DuelComplete(DUEL_INTERRUPTED);
+                return true;
+            }
+        }
+        // Wait for the native finish packet and aura cleanup before restoring the ordinary AI.
+        return false;
+    }
+
+    if (!me->duel || me->duel->state == DUEL_COMPLETED || !me->duel->opponent || !me->duel->initiator)
+    {
+        m_Movement->ClearMovement();
+        me->SetSelection(ObjectGuid::Empty);
+        me->CombatStopWithPets(true);
 		Group* pExistGroup = me->GetGroup();
 		if (pExistGroup)
 			sPlayerBotMgr->SwitchPlayerBotAI(me, PBAIT_GROUP, true);
@@ -558,12 +566,8 @@ bool BotDuelAI::TryFinishDuel()
 
 bool BotDuelAI::DuelIsStart()
 {
-	if (!me->duel || me->duel->state == DuelState::DUEL_COMPLETED || !me->duel->opponent)
-		return false;
-	if (me->duel->state == DuelState::DUEL_STARTED)
-		return false;
-
-	return true;
+    return me->duel && me->duel->state == DUEL_STARTED && me->duel->opponent &&
+        me->IsInWorld() && !me->IsBeingTeleported() && !me->IsChangeMap();
 }
 
 void BotDuelAI::ProcessHorror(uint32 diff)
@@ -730,7 +734,9 @@ void BotDuelAI::FleeMovement()
 			m_Flee.Clear();
 			return;
 		}
-		m_Flee.UpdateFleeMovementByPosition(selectEnemy, GetDuelCenterPosition(), 65, m_Movement);
+        Position center;
+        if (GetDuelCenterPosition(center))
+            m_Flee.UpdateFleeMovementByPosition(selectEnemy, center, DuelMovementRadius, m_Movement);
 	}
 	else
 		m_Flee.Clear();
@@ -1064,7 +1070,16 @@ bool BotDuelAI::IsFleeTargetByRangeBot(Unit* pTarget)
 // FELSORIA_PVP_LEGION_ROTATIONS_V1
 bool BotDuelAI::ProcessLegionPvp(Unit* target)
 {
-    if (!PvpLegionRotation::Applicable(me, target)) return false;
+    if (!DuelIsStart() || !target || target->GetGUID() != me->duel->opponent ||
+        !PvpLegionRotation::Applicable(me, target))
+        return false;
+    Position center;
+    if (PvpRotationPolicy::melee(me->GetSpecializationId()) &&
+        GetDuelCenterPosition(center) && center.GetExactDist(&target->GetPosition()) > DuelMovementRadius)
+    {
+        m_Movement->MovementTo(target->GetGUID());
+        return true;
+    }
     bool handled = m_PvpRotation.Run(me, target, m_Movement, {}, { target });
     if (handled && !me->HasUnitState(UNIT_STATE_CASTING) &&
         !BotUtility::IsCombatControl(target) && target->isAlive() && me->InSamePhase(target) &&
@@ -1073,8 +1088,8 @@ bool BotDuelAI::ProcessLegionPvp(Unit* target)
         if (PvpRotationPolicy::melee(me->GetSpecializationId()) && me->IsWithinMeleeRange(target)) DoMeleeAttackIfReady();
         else if (me->getClass() == CLASS_HUNTER) DoRangedAttackIfReady();
         if (!PvpRotationPolicy::melee(me->GetSpecializationId()) && me->GetHealthPct() < 65.0f &&
-            me->GetDistance(target) < 9.0f && !IsNotMovement())
-            m_Flee.UpdateFleeMovementByPVP(target, m_Movement);
+            me->GetDistance(target) < 9.0f && !IsNotMovement() && GetDuelCenterPosition(center))
+            m_Flee.UpdateFleeMovementByPosition(target, center, DuelMovementRadius, m_Movement);
     }
     return handled;
 }
