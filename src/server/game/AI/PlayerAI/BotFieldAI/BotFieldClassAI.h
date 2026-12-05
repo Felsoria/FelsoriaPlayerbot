@@ -216,6 +216,7 @@ public:
 
 private:
 	uint32 m_BotTalentType;
+    FelsoriaCombatPolicy::RetryBook m_BalanceRetry;
 };
 
 class FieldHunterAI : public BotFieldAI, public BotHunterSpells

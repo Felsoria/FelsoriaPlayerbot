@@ -2,6 +2,7 @@
 #define FELSORIA_PVP_LEGION_ROTATION_H
 // FELSORIA_PVP_LEGION_ROTATIONS_V1. Shared by field, BG/arena, duel and party AI.
 #include "PvpRotationPolicy.h"
+#include "BalanceDruidRotation.h"
 #include "FelsoriaCombatPolicy.h"
 #include "BotAITool.h"
 #include "Battleground.h"
@@ -163,9 +164,10 @@ class PvpLegionRotation
         float hp=me->GetHealthPct(),lh=low->GetHealthPct(),mana=P(POWER_MANA),eh=enemy->GetHealthPct();
         unsigned cp=me->GetComboPoints();bool emergency=PvpRotationPolicy::groupEmergency(injured,critical);
         unsigned adds=0,closeEnemies=0;bool safeAoE=true;
+        float const controlRadius = spec == BalanceDruidRotation::Specialization ? 15.0f : 12.0f;
         for(Unit* p:enemies){
             if(!p || !p->isAlive() || p->GetMap()!=me->GetMap() || !me->InSamePhase(p))continue;
-            if(controlled(p) && (p->GetDistance(enemy)<12 || p->GetDistance(me)<12))safeAoE=false;
+            if(controlled(p) && (p->GetDistance(enemy)<controlRadius || p->GetDistance(me)<controlRadius))safeAoE=false;
             if(!me->IsValidAttackTarget(p) || controlled(p))continue;
             if(p->GetDistance(enemy)<8)++adds;if(p->GetDistance(me)<8)++closeEnemies;
         }
@@ -200,7 +202,6 @@ class PvpLegionRotation
         }
         if(spec==104 && !A(me,5487) && C("Bear Form",me))return true;
         if(spec==103 && !A(me,768) && C("Cat Form",me))return true;
-        if(spec==102 && !A(me,24858) && C("Moonkin Form",me))return true;
         if(spec==258 && !A(me,232698) && !A(me,194249) && C("Shadowform",me))return true;
         if((spec==253||spec==255) && !me->GetPet() && C("Call Pet 1",me))return true;
         if((spec==253||spec==255) && me->GetPet() && !me->GetPet()->isAlive() && C("Revive Pet",me))return true;

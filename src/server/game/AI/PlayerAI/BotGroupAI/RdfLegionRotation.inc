@@ -1,5 +1,6 @@
 // RDF_LEGION_ROTATIONS_V1
 #include "RdfRotationPolicy.h"
+#include "../BalanceDruidRotation.h"
 #include "../FelsoriaCombatPolicy.h"
 #include "SpellAuras.h"
 #include "SpellTargetInfo.h"
@@ -337,7 +338,8 @@ bool BotGroupAI::ProcessRdfLegionRotation(Unit* enemy, bool partyCombat)
     // Preparation is conditional. No mana gem, first aid or random buff loop.
     if(spec==104 && !A(me,5487) && C("Bear Form",me))return true;
     if(spec==103 && !A(me,768) && C("Cat Form",me))return true;
-    if(spec==102 && !A(me,24858) && C("Moonkin Form",me))return true;
+    if (spec == BalanceDruidRotation::Specialization && !BalanceDruidRotation::IsInMoonkinForm(me) && C("Moonkin Form", me))
+        return true;
     if(spec==258 && !A(me,232698) && !A(me,194249) && C("Shadowform",me))return true;
     if((spec==253||spec==255) && !me->GetPet() && C("Call Pet 1",me))return true;
     if((spec==253||spec==255) && me->GetPet() && !me->GetPet()->isAlive() && C("Revive Pet",me))return true;
@@ -689,20 +691,21 @@ bool BotGroupAI::ProcessRdfLegionRotation(Unit* enemy, bool partyCombat)
         if((stacks(me,202090)>=3) && C("Blackout Kick",enemy))return true;
         if((true) && C("Tiger Palm",enemy))return true;
         break;
-    case 102:
-        if((boss) && C("Celestial Alignment",me))return true;
-        if((missing("Moonfire",enemy,4500)) && C("Moonfire",enemy))return true;
-        if((missing("Sunfire",enemy,4500)) && C("Sunfire",enemy))return true;
-        if((adds>=3 && R(POWER_LUNAR_POWER)>=60) && C("Starfall",enemy))return true;
-        if((R(POWER_LUNAR_POWER)>=80) && C("Starsurge",enemy))return true;
-        if((stacks(me,164547)>=2) && C("Lunar Strike",enemy))return true;
-        if((stacks(me,164545)>=2) && C("Solar Wrath",enemy))return true;
-        if((true) && C("Full Moon",enemy))return true;
-        if((true) && C("Half Moon",enemy))return true;
-        if((true) && C("New Moon",enemy))return true;
-        if((R(POWER_LUNAR_POWER)>=40) && C("Starsurge",enemy))return true;
-        if((adds>=3) && C("Lunar Strike",enemy))return true;
-        if((true) && C("Solar Wrath",enemy))return true;
+    case BalanceDruidRotation::Specialization:
+        if (m_CombatCastIssued || ShouldBlockBossPull(enemy))
+            return true;
+        if (BalanceDruidRotation::Run(me, enemy, m_Movement, m_RdfRotRetry,
+                BalanceDruidRotation::PvePack(me, enemy), boss, UseRdfLegionRotation() ? "rdf" : "party"))
+        {
+            m_CombatCastIssued = true;
+            return true;
+        }
+        if (auto builder = BalanceDruidRotation::Resolve(me, BalanceDruidRotation::SolarWrath))
+        {
+            float const range = me->GetSpellMaxRangeForTarget(enemy, builder);
+            if ((range > 0.0f && me->GetDistance(enemy) > range) || !me->IsWithinLOSInMap(enemy))
+                ProcessRdfCombatPosition(enemy, 0.0f, range > 0.0f ? range : 30.0f);
+        }
         break;
     case 103:
         if((P(POWER_ENERGY)<50) && C("Tiger's Fury",me))return true;
