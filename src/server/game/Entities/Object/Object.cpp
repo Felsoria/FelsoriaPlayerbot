@@ -3150,6 +3150,12 @@ GameObject* WorldObject::SummonGameObject(uint32 entry, float x, float y, float 
     }
     go->SetPhaseId(GetPhases(), false);
     go->SetTratsport(GetTransport());
+    if (entry == 245958 && (GetMapId() == 1220 || GetMapId() == 1502))
+        if (Creature* creature = ToCreature())
+            if (TempSummon* summon = creature->ToTempSummon())
+                if (!summon->GetNewBloodOwner().IsEmpty())
+                    viewerGuid = summon->GetNewBloodOwner();
+
     go->SetRespawnTime(respawnTime);
 
     /// @TODO comes from GarrBuildingDoodadSet.db2

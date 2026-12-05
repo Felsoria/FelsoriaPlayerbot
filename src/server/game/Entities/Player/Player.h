@@ -2068,6 +2068,14 @@ class Player : public Unit, public GridObject<Player>
 
         // Popup quest authorization used by Adventure Journal and, later,
         // other server-authorized self-given quest detail flows.
+        uint32 GetOpenClassHallChoice() const
+        {
+            return GetMapId() == m_classHallChoiceMap && GetInstanceId() == m_classHallChoiceInstance ? m_classHallChoice : 0;
+        }
+        void ClearOpenClassHallChoice() { m_classHallChoice = 0; }
+
+        void ResetNewBloodQuest();
+
         uint32 GetPopupQuestId() const { return m_popupQuestId; }
         void SetPopupQuestId(uint32 questId) { m_popupQuestId = questId; }
 
@@ -3377,6 +3385,9 @@ class Player : public Unit, public GridObject<Player>
 
         ObjectGuid m_divider;
         uint32 m_popupQuestId = 0;
+        uint32 m_classHallChoice = 0;
+        uint32 m_classHallChoiceMap = 0;
+        uint32 m_classHallChoiceInstance = 0;
         uint32 m_ingametime;
 
         /*********************************************************/

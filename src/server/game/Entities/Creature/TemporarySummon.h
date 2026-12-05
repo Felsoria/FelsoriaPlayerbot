@@ -55,6 +55,7 @@ class TempSummon : public Creature
         void SaveToDB(uint32 /*mapid*/, uint64 /*spawnMask*/, uint32 /*phaseMask*/) override {}
         Unit* GetSummoner() const;
         ObjectGuid GetSummonerGUID() const { return m_summonerGUID; }
+        ObjectGuid GetNewBloodOwner() const { return m_newBloodOwner; }
         void SetSummonerGUID(ObjectGuid guid)  { m_summonerGUID = guid; }
         TempSummonType const& GetSummonType() { return m_type; }
         uint32 GetTimer() { return m_timer; }
@@ -90,6 +91,7 @@ class TempSummon : public Creature
         uint32 m_lifetime;
         int32 m_timerCheckLocation;
         ObjectGuid m_summonerGUID;
+        ObjectGuid m_newBloodOwner;
         bool onUnload;
         PetType m_petType;
         int32 m_requiredAreasID;
