@@ -268,20 +268,9 @@
         if((stacks(me,202090)>=3) && C("Blackout Kick",enemy))return true;
         if((true) && C("Tiger Palm",enemy))return true;
         break;
-    case 102:
-        if((burst) && C("Celestial Alignment",me))return true;
-        if((missing("Moonfire",enemy,4500)) && C("Moonfire",enemy))return true;
-        if((missing("Sunfire",enemy,4500)) && C("Sunfire",enemy))return true;
-        if((safeAoE && adds>=3 && R(POWER_LUNAR_POWER)>=60) && C("Starfall",enemy))return true;
-        if((R(POWER_LUNAR_POWER)>=80) && C("Starsurge",enemy))return true;
-        if((stacks(me,164547)>=2) && C("Lunar Strike",enemy))return true;
-        if((stacks(me,164545)>=2) && C("Solar Wrath",enemy))return true;
-        if((true) && C("Full Moon",enemy))return true;
-        if((true) && C("Half Moon",enemy))return true;
-        if((true) && C("New Moon",enemy))return true;
-        if((R(POWER_LUNAR_POWER)>=40) && C("Starsurge",enemy))return true;
-        if((safeAoE && adds>=3) && C("Lunar Strike",enemy))return true;
-        if((true) && C("Solar Wrath",enemy))return true;
+    case BalanceDruidRotation::Specialization:
+        if (BalanceDruidRotation::Run(me, enemy, movement, retry, {adds, safeAoE}, burst, "pvp"))
+            return true;
         break;
     case 103:
         if((P(POWER_ENERGY)<50) && C("Tiger's Fury",me))return true;

@@ -69,6 +69,7 @@ protected:
 
 private:
 	uint32 m_BotTalentType;
+    FelsoriaCombatPolicy::RetryBook m_BalanceRetry;
 
 	uint32 DruidIDLE_AOEFerityWish;// 48470		ÈºÌåÒ°ÐÔ×£¸£
 

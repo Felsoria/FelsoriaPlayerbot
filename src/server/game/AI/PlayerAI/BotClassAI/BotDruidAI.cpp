@@ -385,6 +385,11 @@ void BotDruidAI::ProcessHealthSpell(Unit* pTarget)
 
 void BotDruidAI::ProcessMeleeSpell(Unit* pTarget)
 {
+    if (me->GetSpecializationId() == BalanceDruidRotation::Specialization && !CanMeleeHealthMe())
+    {
+        ProcessBalanceCombat(pTarget);
+        return;
+    }
 	ProcessSneak();
 	if (me->HasAura(DruidStatus_Bear))
 		ProcessBearCombat(pTarget);
@@ -550,7 +555,7 @@ void BotDruidAI::ProcessCatCombat(Unit* pTarget)
 
 void BotDruidAI::ProcessRangeSpell(Unit* pTarget)
 {
-	if (m_BotTalentType == 0 || m_BotTalentType == 2)
+	if (me->GetSpecializationId() == BalanceDruidRotation::Specialization || m_BotTalentType == 0 || m_BotTalentType == 2)
 		ProcessBalanceCombat(pTarget);
 	else if (m_BotTalentType == 1)
 		ProcessSneak();
@@ -590,6 +595,17 @@ void BotDruidAI::ProcessBalanceCombat(Unit* pTarget)
 		return;
 	if (ProcessArenaHealthMember())
 		return;
+    if (me->GetSpecializationId() == BalanceDruidRotation::Specialization)
+    {
+        if (pTarget && !m_Movement->IsBFGJumpInProgress())
+        {
+            Creature const* creature = pTarget->ToCreature();
+            bool const boss = creature && (creature->IsDungeonBoss() || creature->isWorldBoss());
+            BalanceDruidRotation::Run(me, pTarget, m_Movement, m_BalanceRetry,
+                BalanceDruidRotation::PvePack(me, pTarget), boss, "bg");
+        }
+        return;
+    }
 
 	if (m_BotTalentType == 0 && DruidStatus_Bird && me->isInCombat() && !me->HasAura(DruidStatus_Bird))
 	{
