@@ -94,6 +94,7 @@
 #include "PetBattleSystem.h"
 #include "PetPackets.h"
 #include "Player.h"
+#include "ClassHallArtifactChoice.h"
 #include "MoveSpline.h"
 #include "MoveSplineInit.h"
 #include "MotionMaster.h"
@@ -20705,6 +20706,31 @@ void Player::SetQuestStatus(uint32 quest_id, QuestStatus status)
     });
 }
 
+void Player::ResetNewBloodQuest()
+{
+    // Reset only the abandoned character's encounter items and auras.
+    if (uint32 count = GetItemCount(132512, true))
+        DestroyItemCount(132512, count, true);
+    if (GetScenarioId() == 962)
+        SetScenarioId(0);
+    InterruptNonMeleeSpells(true, 199966);
+    for (uint32 spell : {199966u, 199967u, 200033u, 204833u, 196229u, 199362u, 199338u, 195045u, 195066u, 195068u, 199195u})
+        RemoveAurasDueToSpell(spell);
+
+    // Dreadscar's other campaign instance shares this map. Identify the intro
+    // before allowing an unbind or a return to the Underbelly.
+    if (InstancePlayerBind* bind = GetBoundInstance(1522, DIFFICULTY_NORMAL))
+        if (!bind->perm)
+            if (Scenario* scenario = sScenarioMgr->GetScenario(bind->save->GetInstanceId()))
+                if (scenario->GetScenarioId() == 962)
+                    UnbindInstance(1522, DIFFICULTY_NORMAL);
+
+    if (GetMapId() == 1522)
+        if (Scenario* scenario = sScenarioMgr->GetScenario(GetInstanceId()))
+            if (scenario->GetScenarioId() == 962)
+                TeleportTo(1502, -851.0f, 4449.0f, 695.99f, 4.22f);
+}
+
 void Player::RemoveActiveQuest(uint32 quest_id)
 {
     if (!sQuestDataStore->GetQuestTemplate(quest_id))
@@ -22589,6 +22615,32 @@ bool Player::LoadFromDB(ObjectGuid guid, SQLQueryHolder *holder)
                     instanceId = 0;
     }
 
+    // Restore the transient selector only for the two Warlock acquisition scenarios.
+    bool const earlyClassHallQuestStatus = getClass() == CLASS_WARLOCK && (mapId == 1522 || mapId == 1630);
+    if (earlyClassHallQuestStatus)
+    {
+        _LoadQuestStatus(holder->GetPreparedResult(PLAYER_LOGIN_QUERY_LOADQUESTSTATUS));
+        uint32 const questId = mapId == 1522 ? 40729 : 43153;
+        uint32 const scenarioId = mapId == 1522 ? 962 : 1155;
+        if (GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE)
+        {
+            Scenario* activeScenario = instanceId ? sScenarioMgr->GetScenario(instanceId) : nullptr;
+            if (!activeScenario || activeScenario->GetScenarioId() == scenarioId)
+            {
+                SetScenarioId(scenarioId);
+                if (!activeScenario)
+                {
+                    instanceId = 0;
+                    if (scenarioId == 962)
+                        Relocate(2959.64f, 1126.32f, 212.0f, 6.27446f);
+                    else if (SpellTargetPosition const* entrance = sSpellMgr->GetSpellTargetPosition(218595))
+                        if (entrance->target_mapId == mapId)
+                            Relocate(entrance->target_X, entrance->target_Y, entrance->target_Z, entrance->target_Orientation);
+                }
+            }
+        }
+    }
+
     // NOW player must have valid map
     // load the player's map here if it's not already loaded
     Map* map = sMapMgr->CreateMap(mapId, this);
@@ -22775,7 +22827,8 @@ bool Player::LoadFromDB(ObjectGuid guid, SQLQueryHolder *holder)
     // after spell load, learn rewarded spell if need also - test on achievements
     _LoadSpellRewards();
     // after rewarded spell load various quest statuses
-    _LoadQuestStatus(holder->GetPreparedResult(PLAYER_LOGIN_QUERY_LOADQUESTSTATUS));
+    if (!earlyClassHallQuestStatus)
+        _LoadQuestStatus(holder->GetPreparedResult(PLAYER_LOGIN_QUERY_LOADQUESTSTATUS));
     _LoadQuestStatusObjectives(holder->GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_QUEST_STATUS_OBJECTIVES));
     _LoadQuestStatusRewarded(holder->GetPreparedResult(PLAYER_LOGIN_QUERY_LOADQUESTSTATUSREW));
     _LoadDailyQuestStatus(holder->GetPreparedResult(PLAYER_LOGIN_QUERY_LOADDAILYQUESTSTATUS));
@@ -37071,6 +37124,11 @@ void Player::SceneCompleted(uint32 instance)
         TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "MARDUM_BANNER: player=%u finish instance=%u; camera cancel sent", uint32(GetGUIDLow()), instance);
     }
 
+    // These equipment callbacks require a real scene completion, rather than a free-form trigger.
+    bool const classHallEquipmentScene = data->second == 1071 || data->second == 1168 || data->second == 1282;
+    if (classHallEquipmentScene)
+        m_sceneStatus[data->second] = SCENE_COMPLETE;
+
     // Triger some events at complete scene.
     TrigerScene(instance, "complete");
 
@@ -37118,7 +37176,7 @@ void Player::SceneCompleted(uint32 instance)
         }
     }
 
-    if (mardumIntroScene)
+    if (mardumIntroScene || classHallEquipmentScene)
         m_sceneInstanceID.erase(instance);
 
     if (felsoriaBannerScene)
@@ -38725,6 +38783,9 @@ void Player::SendDisplayPlayerChoice(ObjectGuid sender, int32 choiceId)
     for (std::size_t i = 0; i < playerChoice->Responses.size(); ++i)
     {
         auto const& playerChoiceResponseTemplate = playerChoice->Responses[i];
+        if (ClassHallArtifactChoice::IsManaged(choiceId, playerChoiceResponseTemplate.ResponseId) &&
+            !ClassHallArtifactChoice::IsAvailable(*this, choiceId, playerChoiceResponseTemplate.ResponseId))
+            continue;
 
         if (!sConditionMgr->IsObjectMeetToConditions(this, sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_PLAYER_CHOICE_RESPONS, playerChoiceResponseTemplate.ResponseId)))
             continue;
@@ -38815,6 +38876,9 @@ void Player::SendDisplayPlayerChoice(ObjectGuid sender, int32 choiceId)
         }
     }
 
+    m_classHallChoice = displayPlayerChoice.Responses.empty() ? 0 : choiceId;
+    m_classHallChoiceMap = GetMapId();
+    m_classHallChoiceInstance = GetInstanceId();
     SendDirectMessage(displayPlayerChoice.Write());
 }
 

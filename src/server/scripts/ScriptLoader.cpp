@@ -531,6 +531,8 @@ void AddSC_zangarmarsh();
 
 //legion
 void AddSC_Mardum();
+void AddSC_class_hall_campaigns();
+void AddSC_new_blood();
 void AddSC_warden_prison();
 void AddSC_world_bossess_legion();
 void AddSC_invasion_point_world_bosses();
@@ -1827,6 +1829,8 @@ void AddLegionScripts()
 {
 #ifdef SCRIPTS
     AddSC_Mardum();
+    AddSC_class_hall_campaigns();
+    AddSC_new_blood();
     AddSC_warden_prison();
     AddSC_world_bossess_legion();
     AddSC_invasion_point_world_bosses();

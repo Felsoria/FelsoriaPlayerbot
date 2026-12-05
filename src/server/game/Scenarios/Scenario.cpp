@@ -418,7 +418,8 @@ void Scenario::Reward(bool bonus, uint32 rewardStep)
     if (!pvpMap && !map)
         return;
 
-    Quest const* quest = sQuestDataStore->GetQuestTemplate(steps[rewardStep]->RewardQuestID);
+    // Calydus turns in The New Blood after the player leaves the scenario.
+    Quest const* quest = scenarioId == 962 ? nullptr : sQuestDataStore->GetQuestTemplate(steps[rewardStep]->RewardQuestID);
 
     if (pvpMap)
     {

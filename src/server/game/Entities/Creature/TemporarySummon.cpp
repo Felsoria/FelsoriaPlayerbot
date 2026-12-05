@@ -37,6 +37,17 @@ Unit* TempSummon::GetSummoner() const
 
 void TempSummon::Update(uint32 diff)
 {
+    if (!m_newBloodOwner.IsEmpty())
+    {
+        Player* owner = ObjectAccessor::GetPlayer(*this, m_newBloodOwner);
+        if (!owner || !owner->IsInWorld() || owner->GetMap() != GetMap() ||
+            owner->GetQuestStatus(40729) != QUEST_STATUS_INCOMPLETE)
+        {
+            UnSummon();
+            return;
+        }
+    }
+
     Creature::Update(diff);
 
     if (m_deathState == DEAD)
@@ -187,6 +198,29 @@ void TempSummon::InitStats(uint32 duration)
         m_type = (duration == 0) ? TEMPSUMMON_DEAD_DESPAWN : TEMPSUMMON_TIMED_DESPAWN;
 
     Unit* owner = GetSummoner();
+
+    // The New Blood uses personal ritual actors on both Dalaran maps.
+    if (owner && (GetMapId() == 1220 || GetMapId() == 1502))
+    {
+        if (TempSummon* parent = owner->ToTempSummon())
+            m_newBloodOwner = parent->GetNewBloodOwner();
+        else if (GetEntry() == 101456 || GetEntry() == 98797 || GetEntry() == 101454 ||
+                 GetEntry() == 101455 || GetEntry() == 101457 || GetEntry() == 101460)
+            if (Player* player = owner->ToPlayer())
+                if (player->getClass() == CLASS_WARLOCK && player->GetQuestStatus(40729) == QUEST_STATUS_INCOMPLETE)
+                    m_newBloodOwner = player->GetGUID();
+
+        if (!m_newBloodOwner.IsEmpty())
+        {
+            AddPlayerInPersonnalVisibilityList(m_newBloodOwner);
+            if (GetEntry() == 101433)
+            {
+                SetAnimKitId(1254);
+                SetDisableGravity(true);
+                SetUInt32Value(UNIT_FIELD_NPC_FLAGS, 0);
+            }
+        }
+    }
 
     if (owner && isTrigger() && m_templateSpells[0])
     {
@@ -340,6 +374,15 @@ void TempSummon::InitSummon()
     auto owner = GetSummoner();
     if (!owner)
         return;
+
+    if (GetEntry() == 101456 && !m_newBloodOwner.IsEmpty())
+    {
+        std::list<Creature*> markers;
+        GetCreatureListWithEntryInGrid(markers, 35845, 50.0f);
+        for (Creature* marker : markers)
+            if (!marker->isSummon())
+                SummonCreature(35845, marker->GetPosition(), TEMPSUMMON_MANUAL_DESPAWN);
+    }
 
     if (owner->IsCreature() && owner->ToCreature()->IsAIEnabled)
         owner->ToCreature()->AI()->JustSummoned(this);

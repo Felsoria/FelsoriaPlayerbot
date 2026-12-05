@@ -3646,6 +3646,12 @@ void SpellMgr::LoadSpellCustomAttr()
         }
     });
 
+    // The New Blood rescue spellclick must be able to assist the protected prisoners.
+    ApplySpellFix({195039}, [](SpellInfo* spellInfo)
+    {
+        spellInfo->GetMisc()->MiscData.Attributes[6] |= SPELL_ATTR6_ASSIST_IGNORE_IMMUNE_FLAG;
+    });
+
     // Cheat Death
     ApplySpellFix({45182}, [](SpellInfo* spellInfo)
     {

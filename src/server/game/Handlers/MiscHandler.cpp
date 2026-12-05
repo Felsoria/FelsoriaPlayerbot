@@ -21,6 +21,8 @@
 #include "AreaTriggerData.h"
 #include "CharacterPackets.h"
 #include "Chat.h"
+#include "ClassHallArtifactChoice.h"
+#include "ConditionMgr.h"
 #include "ContributionMgr.h"
 #include "Corpse.h"
 #include "InstancePackets.h"
@@ -680,6 +682,23 @@ void WorldSession::HandleChoiceResponse(WorldPackets::Misc::ChoiceResponse& pack
             return;
         _player->CastSpell(_player, spell, true);
         _player->SaveToDB();
+        return;
+    }
+
+    if (ClassHallArtifactChoice::IsManaged(packet.ChoiceID, packet.ResponseID))
+    {
+        if (_player->GetOpenClassHallChoice() != packet.ChoiceID || _player->IsBeingTeleported() ||
+            !sConditionMgr->IsObjectMeetToConditions(_player,
+                sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_PLAYER_CHOICE, packet.ChoiceID)) ||
+            !sConditionMgr->IsObjectMeetToConditions(_player,
+                sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_PLAYER_CHOICE_RESPONS, packet.ResponseID)))
+            return;
+
+        if (auto const& reward = playerChoiceResponse->Reward)
+        {
+            _player->ClearOpenClassHallChoice();
+            ClassHallArtifactChoice::Apply(*_player, packet.ChoiceID, packet.ResponseID, reward->SpellID);
+        }
         return;
     }
 
