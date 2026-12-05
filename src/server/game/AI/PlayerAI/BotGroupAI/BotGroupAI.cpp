@@ -1053,6 +1053,12 @@ void BotGroupAI::DamageEndure(Unit* attacker, uint32& damage, DamageEffectType d
 
 void BotGroupAI::UpdateAI(uint32 diff)
 {
+    if (me->duel && m_CheckDuel.CheckDuel())
+    {
+        PlayerBotMgr::SwitchPlayerBotAI(me, PBAIT_DUEL, true);
+        return;
+    }
+
     // FELSORIA_DH_DUMMY_LIMIT_V1: release surplus trainers before cast/idle returns.
     if (FelsoriaDHDummyLimit::Enforce(me, m_Movement))
     {
@@ -2157,8 +2163,6 @@ bool BotGroupAI::NonCombatProcess()
 	m_DelayGiveXP.ProcessGiveXP(m_MasterPlayer->getLevel());
 	{
 		std::lock_guard<std::mutex> lock(m_ItemLock);
-		if (m_CheckDuel.CheckDuel())
-			sPlayerBotMgr->SwitchPlayerBotAI(me, PlayerBotAIType::PBAIT_DUEL, true);
 		m_Guild.UpdateGuildProcess();
 		if (m_AITrade.ProcessTrade())
 			{

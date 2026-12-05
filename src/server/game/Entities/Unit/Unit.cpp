@@ -1195,11 +1195,26 @@ uint32 Unit::DealDamage(Unit* victim, uint32 damage, CleanDamage const* cleanDam
     bool duel_wasMounted = false;
     if (victim->IsPlayer() && victim->ToPlayer()->duel && damage >= (health-1))
     {
-        // prevent kill only if killed in duel and killed by opponent or opponent controlled creature
-        if (victim->ToPlayer()->duel->opponent == GetGUID() || victim->ToPlayer()->duel->opponent == GetOwnerGUID())
-            damage = health - 1;
-
-        duel_hasEnded = true;
+        Player* defeated = victim->ToPlayer();
+        DuelInfo* duel = defeated->duel;
+        if (duel->isBotDuel)
+        {
+            Player* opponent = GetAffectingPlayer();
+            if (health > 0 && duel->state == DUEL_STARTED && opponent && opponent->GetGUID() == duel->opponent &&
+                opponent->duel && opponent->duel->arbiter == duel->arbiter && opponent->duel->state == DUEL_STARTED)
+            {
+                damage = health - 1;
+                duel_hasEnded = true;
+                // Block both AIs and any pending duel damage before the knockout callbacks run.
+                duel->state = opponent->duel->state = DUEL_COMPLETED;
+            }
+        }
+        else
+        {
+            if (duel->opponent == GetGUID() || duel->opponent == GetOwnerGUID())
+                damage = health - 1;
+            duel_hasEnded = true;
+        }
     }
     else if (victim->IsVehicle() && damage >= (health-1) && victim->GetCharmer() && victim->GetCharmer()->IsPlayer())
     {
@@ -1300,6 +1315,17 @@ uint32 Unit::DealDamage(Unit* victim, uint32 damage, CleanDamage const* cleanDam
             ASSERT(he && he->duel);
 
             auto dueler = ObjectAccessor::FindPlayer(he->duel->opponent);
+            ObjectGuid const arbiter = he->duel->arbiter;
+            if (he->duel->isBotDuel)
+            {
+                Player* bot = he->IsPlayerBot() ? he : dueler;
+                if (bot)
+                {
+                    bot->SetSelection(ObjectGuid::Empty);
+                    bot->GetMotionMaster()->Clear();
+                    bot->StopMoving();
+                }
+            }
 
             if (duel_wasMounted) // In this case victim==mount
                 victim->SetHealth(1);
@@ -1307,12 +1333,14 @@ uint32 Unit::DealDamage(Unit* victim, uint32 damage, CleanDamage const* cleanDam
                 he->SetHealth(1);
 
             he->CombatStopWithPets(true);
-            dueler->CombatStopWithPets(true);
+            if (dueler)
+                dueler->CombatStopWithPets(true);
 
             he->CastSpell(he, 7267, true); // beg
-            he->AddDelayedEvent(1000, [he]() -> void
+            he->AddDelayedEvent(1000, [he, arbiter]()
             {
-                he->DuelComplete(DUEL_FINISHED);
+                if (he->duel && he->duel->arbiter == arbiter)
+                    he->DuelComplete(DUEL_FINISHED);
             });
         }
     }
@@ -22378,12 +22406,15 @@ void Unit::Kill(Unit* victim, bool durabilityLoss, SpellInfo const* spellProto)
         if (plrVictim->duel)
         {
             auto dueler = ObjectAccessor::FindPlayer(plrVictim->duel->opponent);
+            ObjectGuid const arbiter = plrVictim->duel->arbiter;
 
             plrVictim->CombatStopWithPets(true);
-            dueler->CombatStopWithPets(true);
-            plrVictim->AddDelayedEvent(1000, [plrVictim]() -> void
+            if (dueler)
+                dueler->CombatStopWithPets(true);
+            plrVictim->AddDelayedEvent(1000, [plrVictim, arbiter]()
             {
-                plrVictim->DuelComplete(DUEL_INTERRUPTED);
+                if (plrVictim->duel && plrVictim->duel->arbiter == arbiter)
+                    plrVictim->DuelComplete(DUEL_INTERRUPTED);
             });
         }
 

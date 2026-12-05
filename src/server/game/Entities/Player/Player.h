@@ -412,6 +412,7 @@ struct DuelInfo
     uint32 countdownTimer;
     uint32 outOfBoundTimer;
     bool isMounted;
+    bool isBotDuel = false;
 };
 
 struct Areas
@@ -2429,6 +2430,7 @@ class Player : public Unit, public GridObject<Player>
         void UpdateDuelFlag(uint32 diff);
         void CheckDuelDistance();
         void DuelComplete(DuelCompleteType type);
+        bool IsBotDuelCombatBlocked(Player const& opponent) const;
         void SendDuelCountdown(uint32 counter);
 
         bool IsGroupVisibleFor(Player const* p) const;
@@ -3316,6 +3318,9 @@ class Player : public Unit, public GridObject<Player>
         uint32 m_operationsAfterDelayMask;
         int32 m_updateCRsMask;
         std::atomic<bool> m_duelLock;
+        ObjectGuid m_botDuelFormerOpponent;
+        uint32 m_botDuelEndedAt = 0;
+        void UpdateBotDuelCeasefire();
 
         int32 m_playerCommandCooldown;
 

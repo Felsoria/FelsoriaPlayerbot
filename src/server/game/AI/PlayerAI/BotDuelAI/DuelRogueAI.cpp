@@ -284,6 +284,9 @@ void DuelRogueAI::OnCastSneak()
 
 void DuelRogueAI::OnCastFlash(Unit* pTarget)
 {
+    Position center;
+    if (!pTarget || !GetDuelCenterPosition(center) || center.GetExactDist(&pTarget->GetPosition()) > DuelMovementRadius)
+        return;
 	me->GetMotionMaster()->Clear();
 	Position& pos = pTarget->GetPosition();
 	me->TeleportTo(me->GetMapId(), pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(), me->GetOrientation());

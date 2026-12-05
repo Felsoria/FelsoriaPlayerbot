@@ -63,13 +63,13 @@ void WorldPackets::Duel::DuelResponse::Read()
 
 WorldPacket const* WorldPackets::Duel::DuelWinner::Write()
 {
-    _worldPacket.WriteBits(WinnerName.size(), 6);
     _worldPacket.WriteBits(BeatenName.size(), 6);
+    _worldPacket.WriteBits(WinnerName.size(), 6);
     _worldPacket.WriteBit(Fled);
     _worldPacket << BeatenVirtualRealmAddress;
     _worldPacket << WinnerVirtualRealmAddress;
-    _worldPacket.WriteString(WinnerName);
     _worldPacket.WriteString(BeatenName);
+    _worldPacket.WriteString(WinnerName);
 
     return &_worldPacket;
 }
