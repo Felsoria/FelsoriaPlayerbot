@@ -7,6 +7,7 @@
 #include "SharedDefines.h"
 #include "DatabaseEnv.h"
 #include "Player.h"
+#include "FelsoriaBalancedBotGear.h"
 
 typedef std::vector<const ItemTemplate*> BotItems;
 class ItemsForLevel
@@ -120,12 +121,26 @@ public:
 	void OnSpecializationChanged();
 	bool EquipItem(Item* pItem);
 	bool EquipCharacterBoostGear();
+    // FELSORIA_BALANCED_BOT_GEAR_V1: server-owned level-110 bot armor only.
+    void SetBalancedGearProfile(FelsoriaBalancedGear::Profile profile) { m_BalancedGearProfile = profile; }
+    bool ApplyBalancedGear(FelsoriaBalancedGear::Profile profile, bool force = false);
+    bool UsesBalancedGear() const;
+    bool BalancedGearAllows(ItemTemplate const* item) const;
 
 private:
 	void RemoveSpells();
 	bool HasCompleteTalents() const;
 	bool EnsureArtifact();
     bool HasEquippedSpecArtifact() const; // FELSORIA_SPEC_ARTIFACT_V3
+    FelsoriaBalancedGear::Profile m_BalancedGearProfile = FelsoriaBalancedGear::Profile::World;
+    FelsoriaBalancedGear::Profile m_BalancedGearLastProfile = FelsoriaBalancedGear::Profile::World;
+    uint32 m_BalancedGearLastSpec = 0;
+    uint32 m_BalancedGearLastMin = 0;
+    uint32 m_BalancedGearLastMax = 0;
+    uint32 m_BalancedGearLastTick = 0;
+    bool m_BalancedGearAttempted = false;
+    bool m_BalancedGearLastSuccess = false;
+    bool m_BalancedGearLastComplete = false;
 	bool m_PreserveExistingEquipment = false;
     bool m_InitializeArtifactEquipment = false;
 	bool m_PreserveExistingTalents = false;
