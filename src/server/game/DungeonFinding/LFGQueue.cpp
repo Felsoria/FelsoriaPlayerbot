@@ -538,9 +538,12 @@ void LFGQueue::AutoFillPlayerBots()
             if (ignored)
                 continue;
 
+            bool const useBalancedGear = bot->m_PlayerBotSetting && bot->m_PlayerBotSetting->UsesBalancedGear();
             LfgDungeonSet eligible = common;
+            // Let the gear pass address an ilvl lock before JoinLfg checks it again.
             for (auto const& locked : sLFGMgr->GetLockedDungeons(bot->GetGUID()))
-                eligible.erase(locked.first & 0xFFFFF);
+                if (!useBalancedGear || locked.second.status != LFG_LOCKSTATUS_TOO_LOW_GEAR_SCORE)
+                    eligible.erase(locked.first & 0xFFFFF);
             for (auto it = eligible.begin(); it != eligible.end();)
             {
                 LFGDungeonData const* dungeon = sLFGMgr->GetLFGDungeon(*it);
@@ -578,8 +581,37 @@ void LFGQueue::AutoFillPlayerBots()
             m_botFillRetry[account] = now + 30;
             ObjectGuid botGuid = bot->GetGUID();
             uint32 dungeonId = *eligible.begin();
-            // JoinLfg performs normal level, item-level and other eligibility
-            // checks. Return immediately because it can mutate QueueDataStore.
+            // Static autofill runs on the world update after map updates.
+            // Unlike dynamic schedules, it joins directly; apply the same gear policy.
+            if (useBalancedGear)
+            {
+                using FelsoriaBalancedGear::Profile;
+                Profile profile = Profile::Mythic;
+                for (uint32 id : eligible)
+                {
+                    auto const* d = sLFGMgr->GetLFGDungeon(id);
+                    Profile selected = Profile::Normal;
+                    if (d && d->dbc)
+                    {
+                        if (d->difficulty == DIFFICULTY_MYTHIC_DUNGEON || d->difficulty == DIFFICULTY_MYTHIC_KEYSTONE)
+                            selected = Profile::Mythic;
+                        else if (d->difficulty == DIFFICULTY_HEROIC || d->dbc->GroupID == LFG_GROUP_HEROIC_LEGION)
+                            selected = Profile::Heroic;
+                        else if (d->random_id && d->random_id != d->id)
+                            if (auto const* random = sLFGMgr->GetLFGDungeon(d->random_id))
+                                if (random->dbc && (random->difficulty == DIFFICULTY_HEROIC || random->dbc->GroupID == LFG_GROUP_HEROIC_LEGION))
+                                    selected = Profile::Heroic;
+                    }
+                    if (uint32(selected) < uint32(profile)) profile = selected;
+                }
+                if (!bot->m_PlayerBotSetting->ApplyBalancedGear(profile))
+                {
+                    releaseReservation();
+                    return;
+                }
+            }
+            // JoinLfg rechecks all requirements against the updated gear.
+            // Return immediately because it can mutate QueueDataStore.
             sLFGMgr->JoinLfg(bot, role, eligible);
             bool queued = sLFGMgr->GetState(botGuid, queueId) == LFG_STATE_QUEUED;
             releaseReservation();

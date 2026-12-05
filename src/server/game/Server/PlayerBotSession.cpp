@@ -27,6 +27,47 @@
 #include <algorithm>
 #include <cmath>
 
+namespace
+{
+    using FelsoriaBalancedGear::Profile;
+
+    Profile BalancedDungeonProfile(uint32 difficulty)
+    {
+        if (difficulty == DIFFICULTY_MYTHIC_DUNGEON || difficulty == DIFFICULTY_MYTHIC_KEYSTONE)
+            return Profile::Mythic;
+        return difficulty == DIFFICULTY_HEROIC ? Profile::Heroic : Profile::Normal;
+    }
+
+    Profile BalancedLfgDungeonProfile(lfg::LFGDungeonData const* dungeon)
+    {
+        if (!dungeon || !dungeon->dbc) return Profile::Normal;
+        Profile const difficulty = BalancedDungeonProfile(dungeon->difficulty);
+        if (difficulty != Profile::Normal) return difficulty;
+        if (dungeon->dbc->GroupID == lfg::LFG_GROUP_HEROIC_LEGION) return Profile::Heroic;
+        if (dungeon->random_id && dungeon->random_id != dungeon->id)
+            if (auto const* random = sLFGMgr->GetLFGDungeon(dungeon->random_id))
+                if (random->dbc && (random->dbc->GroupID == lfg::LFG_GROUP_HEROIC_LEGION || random->difficulty == DIFFICULTY_HEROIC))
+                    return Profile::Heroic;
+        return Profile::Normal;
+    }
+
+    Profile BalancedRdfProfile(BotGlobleSchedule const& job)
+    {
+        uint32 const ids[] = {job.parameter3, job.parameter4, job.parameter5};
+        Profile result = Profile::Mythic;
+        if (!job.parameter2 || job.parameter2 > 3) return Profile::Normal;
+        for (uint32 i = 0; i < job.parameter2; ++i)
+        {
+            auto const* dungeon = sLFGMgr->GetLFGDungeon(ids[i]);
+            if (!dungeon || !dungeon->dbc) return Profile::Normal;
+            Profile const profile = BalancedLfgDungeonProfile(dungeon);
+            // For mixed requests use the least powerful profile; don't overgear normal runs.
+            if (uint32(profile) < uint32(result)) result = profile;
+        }
+        return result;
+    }
+}
+
 PlayerBotSession::PlayerBotSession(uint32 id, std::string &name, AccountTypes sec, uint8 expansion, time_t mute_time, LocaleConstant locale, uint32 recruiter, bool isARecruiter) :
 m_LastCastTime(CAST_SCHEDULE_TICK),
 m_NoWorldTick(0),
@@ -327,6 +368,8 @@ bool PlayerBotSession::Update(uint32 diff, Map *map)
 				std::abs(bot->GetPositionZ() - placement.z) < 8.0f;
 			if (arrived && placementReady)
 			{
+                if (!partySummon && !bot->GetMap()->IsDungeon() && bot->m_PlayerBotSetting)
+                    bot->m_PlayerBotSetting->ApplyBalancedGear(Profile::World);
 				uint32 arrivedPhase = 0;
 				std::set<uint32> arrivedIds;
 				bool accepted = false;
@@ -449,6 +492,16 @@ bool PlayerBotSession::Update(uint32 diff, Map *map)
         if (bot && bot->IsInWorld() && !bot->InBattleground() && !bot->InArena() &&
             sPlayerBotMgr->GetDynamicBotTargetLevel(GetAccountId()))
         {
+            // Reprofile idle leased bots outside active queues, including premade dungeon groups.
+            // ApplyBalancedGear is cached per profile/spec; never regear mid-combat or in a duel.
+            if (bot->IsSettingFinish() && !HasSchedules() && !bot->isUsingLfg() &&
+                !(bot->GetGroup() && bot->GetGroup()->isLFGGroup()) &&
+                !bot->InBattlegroundQueue() && !bot->GetMap()->IsRaid() && bot->m_PlayerBotSetting)
+            {
+                Profile profile = bot->GetMap()->IsDungeon() ?
+                    BalancedDungeonProfile(bot->GetMap()->GetDifficultyID()) : Profile::World;
+                bot->m_PlayerBotSetting->ApplyBalancedGear(profile);
+            }
             AreaTableEntry const* zone = sAreaTableStore.LookupEntry(bot->GetZoneId());
             AreaTableEntry const* area = sAreaTableStore.LookupEntry(bot->GetAreaId());
             bool const sanctuary = (area && area->IsSanctuary()) ||
@@ -479,6 +532,15 @@ bool PlayerBotSession::Update(uint32 diff, Map *map)
                 rdfPlayer->IsSettingFinish() && !rdfPlayer->IsBeingTeleported() &&
                 !rdfPlayer->IsChangeMap())
             {
+                // Catch both scheduled dynamic bots and legacy direct autofill.
+                // The selected instance is authoritative once the bot enters it.
+                if (rdfPlayer->m_PlayerBotSetting && rdfPlayer->m_PlayerBotSetting->UsesBalancedGear())
+                {
+                    Profile const profile = rdfPlayer->GetMap()->IsDungeon() && rdfPlayer->GetMapId() == uint32(rdfDungeon->map)
+                        ? BalancedDungeonProfile(rdfPlayer->GetMap()->GetDifficultyID())
+                        : BalancedLfgDungeonProfile(rdfDungeon);
+                    rdfPlayer->m_PlayerBotSetting->ApplyBalancedGear(profile);
+                }
                 for (GroupReference* ref = rdfPlayer->GetGroup()->GetFirstMember(); ref; ref = ref->next())
                 {
                     Player* human = ref->getSource();
@@ -1486,6 +1548,16 @@ bool PlayerBotSession::ProcessSetting(BotGlobleSchedule& schedule)
 		return false;
 	if (schedule.scheduleState != 0)
 		return true;
+    if (player->m_PlayerBotSetting)
+    {
+        Profile profile = player->GetMap()->IsDungeon() ? BalancedDungeonProfile(player->GetMap()->GetDifficultyID()) : Profile::World;
+        for (auto const& pending : m_Schedules)
+        {
+            if (pending.bbgType == BGSType_InLFGQueue) { profile = BalancedRdfProfile(pending); break; }
+            if (pending.bbgType == BGSType_InBGQueue) { profile = Profile::Battleground; break; }
+        }
+        player->m_PlayerBotSetting->SetBalancedGearProfile(profile);
+    }
     bool preparedBGRole=false;
     for(auto&pending:m_Schedules)if(pending.bbgType==BGSType_InBGQueue){
         if(!FelsoriaPrepareBGRole(player,GetAccountId(),schedule,pending))return false;
@@ -1561,6 +1633,17 @@ bool PlayerBotSession::ProcessInBGQueue(BotGlobleSchedule& schedule)
 	}
 
     if(arathi && schedule.parameter4 && uint32(getMSTime()-schedule.parameter4)<1500) return false;
+    if (player->m_PlayerBotSetting && player->m_PlayerBotSetting->UsesBalancedGear())
+    {
+        if (player->isInCombat() || player->duel || !player->isAlive() || player->IsBeingTeleported() ||
+            player->IsNonMeleeSpellCast(false) || player->HasUnitState(UNIT_STATE_STUNNED)) return false;
+        if (!player->m_PlayerBotSetting->ApplyBalancedGear(Profile::Battleground, true))
+        {
+            TC_LOG_ERROR(LOG_FILTER_BATTLEGROUND, "FELSORIA_BOT_GEAR_BG_BLOCKED account=%u", GetAccountId());
+            FailBattlegroundEntry();
+            return true;
+        }
+    }
     if(arathi) schedule.parameter4=getMSTime()?getMSTime():1;
 	WorldPacket cmd(CMSG_BATTLEMASTER_JOIN);
 	WorldPackets::Battleground::Join packet(std::move(cmd));
@@ -1924,6 +2007,17 @@ bool PlayerBotSession::ProcessInLFGQueue(BotGlobleSchedule& schedule)
     if (schedule.parameter2 >= 3)
         dungeons.insert(schedule.parameter5);
 
+    if (player->m_PlayerBotSetting && player->m_PlayerBotSetting->UsesBalancedGear())
+    {
+        if (player->isInCombat() || player->duel || !player->isAlive() || player->IsBeingTeleported() ||
+            player->IsNonMeleeSpellCast(false) || player->HasUnitState(UNIT_STATE_STUNNED)) return false;
+        if (!player->m_PlayerBotSetting->ApplyBalancedGear(BalancedRdfProfile(schedule), true))
+        {
+            TC_LOG_ERROR(LOG_FILTER_LFG, "FELSORIA_BOT_GEAR_RDF_BLOCKED account=%u", GetAccountId());
+            sPlayerBotMgr->OnDynamicBotQueueFailed(GetAccountId());
+            return true;
+        }
+    }
     sLFGMgr->JoinLfg(player, uint8(schedule.parameter1), dungeons);
     // FELSORIA_BOT_RDF_JOIN_V1: JoinLfg returns void even on rejection.
     // Accepted solo/group joins publish HasQueue synchronously before returning.

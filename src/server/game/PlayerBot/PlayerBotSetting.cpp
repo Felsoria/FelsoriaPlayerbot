@@ -4,6 +4,9 @@
 #include "FelsoriaBotArtifactSkins.h"
 #include <mutex>
 #include <tuple>
+#include <array>
+#include <algorithm>
+#include "Config.h"
 #include "DB2Stores.h"
 #include "ObjectMgr.h"
 #include "Pet.h"
@@ -456,6 +459,8 @@ uint32 PlayerBotSetting::GetItemLevelByAI(const ItemTemplate* item)
 
 bool PlayerBotSetting::IsBetterEquip(Player* player, const ItemTemplate* itemTemplate, int32 rndPropID)
 {
+    if (player && player->m_PlayerBotSetting && !player->m_PlayerBotSetting->BalancedGearAllows(itemTemplate))
+        return false;
 	if (!itemTemplate || itemTemplate->GetBaseRequiredLevel() > player->getLevel())
 		return false;
 	if (player->getLevel() < 110 && !IsLevelAppropriateEquip(player->getLevel(), itemTemplate))
@@ -2425,6 +2430,12 @@ void PlayerBotSetting::UnequipFromAll()
 void PlayerBotSetting::AddEquipFromAll()
 {
 	m_NeedEquips.clear();
+    if (UsesBalancedGear())
+    {
+        // Keep the native spec artifact path. Armor is generated once by FillMissingEquipmentSlots.
+        if (!m_PreserveExistingEquipment) AddArtifactWeaponForCurrentSpec();
+        return;
+    }
     if (m_PreserveExistingEquipment)
         return; // UpequipFromAll fills only missing slots; EnsureArtifact repairs weapons.
 	uint32 level = m_Player->getLevel();
@@ -2534,8 +2545,401 @@ void PlayerBotSetting::AddEquipFromAll()
 	}
 }
 
+// FELSORIA_BALANCED_BOT_GEAR_V1
+namespace
+{
+    using FelsoriaBalancedGear::Profile;
+    using FelsoriaBalancedGear::Band;
+    static uint8 const BalancedSlots[] = {
+        EQUIPMENT_SLOT_HEAD, EQUIPMENT_SLOT_NECK, EQUIPMENT_SLOT_SHOULDERS,
+        EQUIPMENT_SLOT_CHEST, EQUIPMENT_SLOT_WAIST, EQUIPMENT_SLOT_LEGS,
+        EQUIPMENT_SLOT_FEET, EQUIPMENT_SLOT_WRISTS, EQUIPMENT_SLOT_HANDS,
+        EQUIPMENT_SLOT_FINGER1, EQUIPMENT_SLOT_FINGER2,
+        EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2, EQUIPMENT_SLOT_BACK
+    };
+
+    bool BalancedTemplateSlot(ItemTemplate const* item)
+    {
+        if (!item) return false;
+        for (uint8 slot : BalancedSlots)
+            if (PlayerBotSetting::MatchEquipmentSlot(slot, item)) return true;
+        return false;
+    }
+
+    Band BalancedBand(Profile profile)
+    {
+        Band const defaults = FelsoriaBalancedGear::Defaults(profile);
+        std::string const prefix = std::string("Felsoria.BotGear.") + FelsoriaBalancedGear::Name(profile);
+        return FelsoriaBalancedGear::Normalize(
+            sConfigMgr->GetIntDefault((prefix + ".Min").c_str(), int32(defaults.Min)),
+            sConfigMgr->GetIntDefault((prefix + ".Max").c_str(), int32(defaults.Max)));
+    }
+
+    uint32 BalancedArmorClass(uint32 cls)
+    {
+        switch (cls)
+        {
+            case CLASS_WARRIOR: case CLASS_PALADIN: case CLASS_DEATH_KNIGHT:
+                return ITEM_SUBCLASS_ARMOR_PLATE;
+            case CLASS_HUNTER: case CLASS_SHAMAN: return ITEM_SUBCLASS_ARMOR_MAIL;
+            case CLASS_ROGUE: case CLASS_DRUID: case CLASS_MONK: case CLASS_DEMON_HUNTER:
+                return ITEM_SUBCLASS_ARMOR_LEATHER;
+            default: return ITEM_SUBCLASS_ARMOR_CLOTH;
+        }
+    }
+
+    uint32 BalancedPrimary(Player const* player)
+    {
+        uint32 const spec = player->GetSpecializationId();
+        switch (player->getClass())
+        {
+            case CLASS_WARRIOR: case CLASS_DEATH_KNIGHT: return ITEM_MOD_STRENGTH;
+            case CLASS_PALADIN: return spec == 65 ? ITEM_MOD_INTELLECT : ITEM_MOD_STRENGTH;
+            case CLASS_SHAMAN: return spec == 263 ? ITEM_MOD_AGILITY : ITEM_MOD_INTELLECT;
+            case CLASS_DRUID: return (spec == 103 || spec == 104) ? ITEM_MOD_AGILITY : ITEM_MOD_INTELLECT;
+            case CLASS_MONK: return spec == 270 ? ITEM_MOD_INTELLECT : ITEM_MOD_AGILITY;
+            case CLASS_HUNTER: case CLASS_ROGUE: case CLASS_DEMON_HUNTER: return ITEM_MOD_AGILITY;
+            default: return ITEM_MOD_INTELLECT;
+        }
+    }
+
+    bool BalancedMatchesPrimary(int32 stat, uint32 primary)
+    {
+        return stat == int32(primary) || stat == ITEM_MOD_AGI_STR_INT ||
+            (stat == ITEM_MOD_AGI_STR && primary != ITEM_MOD_INTELLECT) ||
+            (stat == ITEM_MOD_AGI_INT && primary != ITEM_MOD_STRENGTH) ||
+            (stat == ITEM_MOD_STR_INT && primary != ITEM_MOD_AGILITY);
+    }
+
+    bool BalancedTemplateFits(Player const* player, ItemTemplate const* item, uint8 slot)
+    {
+        if (!item || !item->BasicData || !item->ExtendedData || item->GetArtifactID() ||
+            item->GetQuality() < ITEM_QUALITY_UNCOMMON || item->GetQuality() > ITEM_QUALITY_EPIC ||
+            item->GetBaseRequiredLevel() > 110 || item->GetClass() != ITEM_CLASS_ARMOR ||
+            sDB2Manager.IsChildItem(item->GetId()) || sDB2Manager.GetItemChildEquipment(item->GetId()) ||
+            !PlayerBotSetting::MatchEquipmentSlot(slot, item) ||
+            !item->IsUsableBySpecialization(player->GetSpecializationId(), 110))
+            return false;
+        uint32 const cls = player->getClass();
+        if (item->AllowableClass == 0 || (item->AllowableClass > 0 && !(item->AllowableClass & (1u << (cls - 1)))))
+            return false;
+        bool const jewelry = slot == EQUIPMENT_SLOT_NECK || slot == EQUIPMENT_SLOT_BACK ||
+            slot == EQUIPMENT_SLOT_FINGER1 || slot == EQUIPMENT_SLOT_FINGER2 ||
+            slot == EQUIPMENT_SLOT_TRINKET1 || slot == EQUIPMENT_SLOT_TRINKET2;
+        if (!jewelry && item->GetSubClass() != BalancedArmorClass(cls)) return false;
+        bool hasPrimary = false, matches = false;
+        uint32 const primary = BalancedPrimary(player);
+        for (uint32 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
+        {
+            int32 const stat = item->GetItemStatType(i);
+            if (stat == ITEM_MOD_AGILITY || stat == ITEM_MOD_STRENGTH || stat == ITEM_MOD_INTELLECT ||
+                stat == ITEM_MOD_AGI_STR_INT || stat == ITEM_MOD_AGI_STR || stat == ITEM_MOD_AGI_INT || stat == ITEM_MOD_STR_INT)
+            {
+                hasPrimary = true;
+                matches = matches || BalancedMatchesPrimary(stat, primary);
+            }
+        }
+        // Legion rings, necks and some trinkets legitimately have no primary stat.
+        return jewelry ? (!hasPrimary || matches) : matches;
+    }
+
+    uint32 BalancedSecondaryScore(Player const* player, ItemTemplate const* item)
+    {
+        uint32 score = 0;
+        for (uint32 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
+        {
+            int32 const stat = item->GetItemStatType(i);
+            if (stat == ITEM_MOD_HASTE_RATING || stat == ITEM_MOD_CRIT_RATING ||
+                stat == ITEM_MOD_MASTERY_RATING || stat == ITEM_MOD_VERSATILITY)
+            {
+                score += 1;
+                if (player->GetSpecializationRole() == ROLES_TANK &&
+                    (stat == ITEM_MOD_VERSATILITY || stat == ITEM_MOD_MASTERY_RATING)) score += 2;
+                if (player->GetSpecializationRole() == ROLES_HEALER &&
+                    (stat == ITEM_MOD_HASTE_RATING || stat == ITEM_MOD_CRIT_RATING)) score += 2;
+            }
+        }
+        return score;
+    }
+
+    // Immutable DB2 templates; initialize once on first use, then read only.
+    // No full item-store sweep per bot or per equipment slot.
+    using BalancedCatalog = std::array<std::vector<ItemTemplate const*>, EQUIPMENT_SLOT_END>;
+    BalancedCatalog const& GearCatalog()
+    {
+        static BalancedCatalog const catalog = []()
+        {
+            BalancedCatalog result;
+            ItemTemplateContainer const* items = sObjectMgr->GetItemTemplateStore();
+            for (auto const& entry : *items)
+            {
+                ItemTemplate const* item = &entry.second;
+                if (!item->BasicData || !item->ExtendedData || item->GetArtifactID() ||
+                    item->GetClass() != ITEM_CLASS_ARMOR || item->GetBaseItemLevel() < 700 ||
+                    item->GetBaseRequiredLevel() > 110 || item->GetQuality() < ITEM_QUALITY_UNCOMMON ||
+                    item->GetQuality() > ITEM_QUALITY_EPIC) continue;
+                for (uint8 slot : BalancedSlots)
+                    if (PlayerBotSetting::MatchEquipmentSlot(slot, item)) result[slot].push_back(item);
+            }
+            for (auto& items : result)
+                std::sort(items.begin(), items.end(), [](ItemTemplate const* a, ItemTemplate const* b) {
+                    return a->GetBaseItemLevel() < b->GetBaseItemLevel();
+                });
+            return result;
+        }();
+        return catalog;
+    }
+
+    uint32 BalancedOtherEntry(Player* player, uint8 slot)
+    {
+        uint8 other = NULL_SLOT;
+        if (slot == EQUIPMENT_SLOT_FINGER1) other = EQUIPMENT_SLOT_FINGER2;
+        if (slot == EQUIPMENT_SLOT_FINGER2) other = EQUIPMENT_SLOT_FINGER1;
+        if (slot == EQUIPMENT_SLOT_TRINKET1) other = EQUIPMENT_SLOT_TRINKET2;
+        if (slot == EQUIPMENT_SLOT_TRINKET2) other = EQUIPMENT_SLOT_TRINKET1;
+        Item* item = other != NULL_SLOT ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, other) : nullptr;
+        return item ? item->GetEntry() : 0;
+    }
+}
+
+bool PlayerBotSetting::UsesBalancedGear() const
+{
+    // A real account using AI control or the character boost must never be regeared.
+    return m_Player && m_Player->IsPlayerBot() && m_Player->getLevel() == 110 &&
+        m_Player->GetSession() && m_Player->GetSession()->IsBotSession() &&
+        !m_Player->GetSession()->IsAccountBotSession() &&
+        sConfigMgr->GetBoolDefault("Felsoria.BotGear.Enable", true);
+}
+
+bool PlayerBotSetting::BalancedGearAllows(ItemTemplate const* item) const
+{
+    if (!UsesBalancedGear() || !BalancedTemplateSlot(item)) return true;
+    return item->GetQuality() <= ITEM_QUALITY_EPIC &&
+        FelsoriaBalancedGear::WithinCap(BalancedBand(m_BalancedGearProfile), item->GetBaseItemLevel());
+}
+
+bool PlayerBotSetting::ApplyBalancedGear(Profile profile, bool force)
+{
+    m_BalancedGearProfile = profile;
+    if (!UsesBalancedGear()) return true;
+    if (!m_Player->IsInWorld() || !m_Player->isAlive() || m_Player->IsBeingTeleported() ||
+        m_Player->isInCombat() || m_Player->duel || m_Player->IsNonMeleeSpellCast(false) ||
+        m_Player->HasUnitState(UNIT_STATE_STUNNED) || !m_Player->GetSpecializationId()) return false;
+
+    Band band = BalancedBand(profile);
+    uint32 const configuredMin = band.Min;
+    // The client includes the artifact weapons in equipped average ilvl.
+    // Compensate for weak artifacts with armor within the configured cap;
+    // never alter the artifact itself or exceed the armor cap.
+    Item const* mainHand = m_Player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
+    Item const* offHand = m_Player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
+    uint32 const mainLevel = mainHand ? mainHand->GetItemLevel(110) : 0;
+    uint32 const offLevel = offHand ? offHand->GetItemLevel(110) : 0;
+    if (profile == Profile::Heroic && mainHand && mainHand->GetTemplate())
+    {
+        bool const singleWeapon = !offHand && mainHand->GetTemplate()->IsTwoHandedWeapon() && !m_Player->CanTitanGrip();
+        if (singleWeapon || offHand)
+        {
+            uint32 const armorCount = sizeof(BalancedSlots) / sizeof(BalancedSlots[0]);
+            uint32 const weaponCount = singleWeapon ? 1u : 2u;
+            int32 const required = int32(configuredMin * (armorCount + weaponCount)) - int32(mainLevel + offLevel);
+            if (required > 0)
+                band.Min = std::min(band.Max, std::max(band.Min, (uint32(required) + armorCount - 1) / armorCount));
+        }
+    }
+    uint32 const spec = m_Player->GetSpecializationId();
+    uint32 const now = getMSTime();
+    bool const sameProfile = m_BalancedGearAttempted && m_BalancedGearLastProfile == profile &&
+        m_BalancedGearLastSpec == spec && m_BalancedGearLastMin == band.Min && m_BalancedGearLastMax == band.Max;
+    if (!force && sameProfile && uint32(now - m_BalancedGearLastTick) < (m_BalancedGearLastComplete ? 300000u : 60000u))
+        return m_BalancedGearLastSuccess;
+    m_BalancedGearAttempted = true;
+    m_BalancedGearLastProfile = profile;
+    m_BalancedGearLastSpec = spec;
+    m_BalancedGearLastMin = band.Min;
+    m_BalancedGearLastMax = band.Max;
+    m_BalancedGearLastTick = now;
+    uint32 changed = 0, under = 0, incomplete = 0, unsafe = 0, raised = 0;
+    auto const& catalog = GearCatalog();
+    for (uint8 slot : BalancedSlots)
+    {
+        uint16 const destination = uint16((INVENTORY_SLOT_BAG_0 << 8) | slot);
+        Item* current = m_Player->GetItemByPos(destination);
+        uint32 const otherEntry = BalancedOtherEntry(m_Player, slot);
+        uint32 const target = FelsoriaBalancedGear::Target(band, m_Player->GetGUIDLow(), slot, profile);
+        auto fits = [&](Item* item) -> bool {
+            return item && item->GetEntry() != otherEntry && item->GetQuality() <= ITEM_QUALITY_EPIC &&
+                BalancedTemplateFits(m_Player, item->GetTemplate(), slot) &&
+                m_Player->CanUseItem(item->GetTemplate()) == EQUIP_ERR_OK &&
+                FelsoriaBalancedGear::WithinCap(band, item->GetItemLevel(110));
+        };
+        bool const currentFits = fits(current);
+        uint32 const currentLevel = current ? current->GetItemLevel(110) : 0;
+        if (currentFits && currentLevel >= band.Min) continue;
+        // Never move an artifact or linked item, even if a corrupted inventory has one in an armor slot.
+        if (current && (current->GetTemplate()->GetArtifactID() || sDB2Manager.IsChildItem(current->GetEntry()) ||
+            sDB2Manager.GetItemChildEquipment(current->GetEntry()))) { ++unsafe; continue; }
+
+        auto rank = [&](uint32 level, ItemTemplate const* item) -> uint32 {
+            return (level < band.Min ? 100000u : 0u) +
+                FelsoriaBalancedGear::Distance(level, target) * 32u + (32u - std::min(32u, BalancedSecondaryScore(m_Player, item)));
+        };
+        auto tryEquip = [&](Item* item) -> bool {
+            if (!fits(item) || !m_Player->IsInventoryPos(item->GetPos())) return false;
+            if (currentFits && item->GetItemLevel(110) < band.Min && item->GetItemLevel(110) <= currentLevel)
+                return false;
+            uint16 checked = 0;
+            if (m_Player->CanEquipItem(slot, checked, item, current != nullptr) != EQUIP_ERR_OK || checked != destination)
+                return false;
+            // Native validated swap: old items are moved to bags, not deleted.
+            m_Player->SwapItem(item->GetPos(), destination);
+            return m_Player->GetItemByPos(destination) == item;
+        };
+
+        // Reuse a suitable existing piece from bags before creating another one.
+        std::vector<std::pair<uint32, Item*>> reusable;
+        auto consider = [&](Item* item) {
+            if (fits(item) && item->GetItemLevel(110) >= band.Min)
+                reusable.emplace_back(rank(item->GetItemLevel(110), item->GetTemplate()), item);
+        };
+        for (uint8 i = INVENTORY_SLOT_ITEM_START; i < m_Player->GetInventoryEndSlot(); ++i)
+            consider(m_Player->GetItemByPos(INVENTORY_SLOT_BAG_0, i));
+        for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
+            if (Bag* b = m_Player->GetBagByPos(bag))
+                for (uint32 i = 0; i < b->GetBagSize(); ++i) consider(b->GetItemByPos(uint8(i)));
+        std::sort(reusable.begin(), reusable.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
+        bool equipped = false;
+        for (auto const& candidate : reusable)
+            if (tryEquip(candidate.second)) { equipped = true; break; }
+
+        if (!equipped)
+        {
+            using Candidate = std::pair<uint32, ItemTemplate const*>;
+            std::vector<Candidate> choices, fallback;
+            for (ItemTemplate const* item : catalog[slot])
+            {
+                uint32 const level = item->GetBaseItemLevel();
+                if (level > band.Max) break;
+                // A lower-level Legion template can still improve the slot after a DB2 bonus.
+                if (item->GetId() == otherEntry || (currentFits && level <= currentLevel && level < 800) ||
+                    !BalancedTemplateFits(m_Player, item, slot) || m_Player->CanUseItem(item) != EQUIP_ERR_OK)
+                    continue;
+                (level >= band.Min ? choices : fallback).emplace_back(rank(level, item), item);
+            }
+            // First try bounded in-band candidates, then a separate below-band list.
+            // Failed native equip/scaling checks must never fall back above the cap.
+            auto shortlist = [](std::vector<Candidate>& list) {
+                size_t const limit = std::min<size_t>(list.size(), 32);
+                std::partial_sort(list.begin(), list.begin() + limit, list.end(),
+                    [](auto const& a, auto const& b) { return a.first < b.first || (a.first == b.first && a.second->GetId() < b.second->GetId()); });
+                list.resize(limit);
+                size_t const top = std::min<size_t>(5, limit);
+                if (top > 1) std::rotate(list.begin(), list.begin() + urand(0, uint32(top - 1)), list.begin() + top);
+            };
+            shortlist(choices);
+            shortlist(fallback);
+            choices.insert(choices.end(), fallback.begin(), fallback.end());
+            Item* belowFallback = nullptr;
+            auto discardNew = [&](Item* item) {
+                if (item && m_Player->IsInventoryPos(item->GetPos()) && m_Player->GetItemByPos(item->GetPos()) == item)
+                    m_Player->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
+            };
+            for (size_t i = 0; i < choices.size(); ++i)
+            {
+                ItemTemplate const* item = choices[i].second;
+                uint16 checked = 0;
+                if (m_Player->CanEquipNewItem(slot, checked, item->GetId(), current != nullptr) != EQUIP_ERR_OK || checked != destination)
+                    continue;
+                ItemPosCountVec storage;
+                if (m_Player->CanStoreNewItem(NULL_BAG, NULL_SLOT, storage, item->GetId(), 1) != EQUIP_ERR_OK || storage.empty()) continue;
+                Item* created = m_Player->StoreNewItem(storage, item->GetId(), true,
+                    Item::GenerateItemRandomPropertyId(item->GetId(), spec));
+                if (!created) continue;
+                // Base ilvl is not the final Legion item level. Only raise newly
+                // generated Legion-level pieces, via a verified native DB2 delta.
+                uint32 const actual = created->GetItemLevel(110);
+                bool boosted = false;
+                if (actual < band.Min && actual >= 800 && band.Min - actual <= 60 &&
+                    item->GetBaseItemLevel() >= 800)
+                {
+                    uint32 const wanted = std::min(target, actual + 60u);
+                    for (uint32 desired = wanted; desired >= band.Min; --desired)
+                    {
+                        uint32 const delta = desired - actual;
+                        uint32 const id = sDB2Manager.GetItemBonusListForItemLevelDelta(int16(delta));
+                        auto const* bonuses = id ? sDB2Manager.GetItemBonusList(id) : nullptr;
+                        if (!bonuses) continue;
+                        int32 total = 0;
+                        bool pure = true;
+                        for (auto const* bonus : *bonuses)
+                        {
+                            if (!bonus || bonus->Type != ITEM_BONUS_ITEM_LEVEL) { pure = false; break; }
+                            total += bonus->Value[0];
+                        }
+                        if (!pure || total != int32(delta)) continue;
+                        created->AddBonuses(id);
+                        created->SetState(ITEM_CHANGED, m_Player);
+                        boosted = true;
+                        break;
+                    }
+                }
+                if (created->GetItemLevel(110) >= band.Min && tryEquip(created))
+                {
+                    equipped = true;
+                    if (boosted) ++raised;
+                    break;
+                }
+                // Keep one below-target candidate only as a last resort; do not
+                // let it win over a valid in-band piece just because it came first.
+                if (fits(created) && created->GetItemLevel(110) < band.Min &&
+                    (!currentFits || created->GetItemLevel(110) > currentLevel) &&
+                    (!belowFallback || created->GetItemLevel(110) > belowFallback->GetItemLevel(110)))
+                {
+                    discardNew(belowFallback);
+                    belowFallback = created;
+                    continue;
+                }
+                discardNew(created);
+            }
+            if (!equipped && belowFallback && tryEquip(belowFallback))
+            {
+                equipped = true;
+                belowFallback = nullptr;
+            }
+            discardNew(belowFallback);
+        }
+        if (equipped) ++changed;
+        Item* finalItem = m_Player->GetItemByPos(destination);
+        // An unavailable or incompatible under-cap slot is reported, but does
+        // not create a new queue lock beyond native readiness / minimum gear.
+        if (finalItem && (finalItem->GetItemLevel(110) > band.Max || finalItem->GetQuality() > ITEM_QUALITY_EPIC)) ++unsafe;
+        else if (!fits(finalItem)) ++incomplete;
+        else if (finalItem->GetItemLevel(110) < band.Min) ++under;
+    }
+    if (changed)
+    {
+        m_Player->UpdateAllStats();
+        m_Player->UpdateItemLevels();
+        // Initial preparation already saves at step 13. Queue/world changes need their own save.
+        if (m_Finish) m_Player->SaveToDB();
+    }
+    m_BalancedGearLastSuccess = unsafe == 0;
+    m_BalancedGearLastComplete = m_BalancedGearLastSuccess && !under && !incomplete;
+    if (force || !sameProfile || changed || !m_BalancedGearLastComplete)
+        TC_LOG_INFO(LOG_FILTER_GENERAL,
+            "FELSORIA_BOT_GEAR_V1_1 guid=%u profile=%s spec=%u min=%u armor_min=%u max=%u changed=%u raised=%u below=%u incomplete=%u unsafe=%u main=%u off=%u equipped_ilvl=%.1f",
+            m_Player->GetGUIDLow(), FelsoriaBalancedGear::Name(profile), spec, configuredMin, band.Min, band.Max, changed, raised, under, incomplete, unsafe,
+            mainLevel, offLevel, double(m_Player->GetAverageItemLevelEquipped()));
+    return m_BalancedGearLastSuccess;
+}
+
 void PlayerBotSetting::FillMissingEquipmentSlots()
 {
+    if (UsesBalancedGear())
+    {
+        ApplyBalancedGear(m_BalancedGearProfile, true);
+        return;
+    }
     if (m_Player->getLevel() < 110)
     {
         // The max-level fallback intentionally looks for the strongest template.
@@ -3276,6 +3680,11 @@ void PlayerBotSetting::UpequipFromAll()
 
 bool PlayerBotSetting::EquipItem(Item* pItem)
 {
+    if (!pItem) return false;
+    if (UsesBalancedGear() && BalancedTemplateSlot(pItem->GetTemplate()) &&
+        (!BalancedGearAllows(pItem->GetTemplate()) || pItem->GetQuality() > ITEM_QUALITY_EPIC ||
+         !FelsoriaBalancedGear::WithinCap(BalancedBand(m_BalancedGearProfile), pItem->GetItemLevel(110))))
+        return false;
         uint8 const parentBag = pItem->GetBagSlot();
         uint8 const parentSlot = pItem->GetSlot();
         bool const equipChildItem =

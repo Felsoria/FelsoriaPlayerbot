@@ -3053,3 +3053,21 @@ LegionForge.DynamicBots.ResurrectionRecovery.GraveyardCampProtection = 0
 LegionForge.DynamicBots.ResurrectionRecovery.GraveyardCampDeaths = 3
 LegionForge.DynamicBots.ResurrectionRecovery.GraveyardCampWindow = 300
 LegionForge.DynamicBots.ResurrectionRecovery.Debug = 0
+
+# FELSORIA_BALANCED_BOT_GEAR_V1
+# Level-110 server-owned bots only. Ranges apply to armor, jewelry and trinkets.
+# Artifact weapons and relics, low-level bots and real player boosts are unchanged.
+# Min is the target floor. Compatible gear below it may be used if needed.
+# Heroic may raise the armor target within Max to account for low weapon ilvl.
+# No generated armor may exceed the cap. The actual equipped average can differ.
+Felsoria.BotGear.Enable = 1
+Felsoria.BotGear.World.Min = 810
+Felsoria.BotGear.World.Max = 865
+Felsoria.BotGear.RDF.Normal.Min = 825
+Felsoria.BotGear.RDF.Normal.Max = 865
+Felsoria.BotGear.RDF.Heroic.Min = 865
+Felsoria.BotGear.RDF.Heroic.Max = 900
+Felsoria.BotGear.Mythic.Min = 900
+Felsoria.BotGear.Mythic.Max = 925
+Felsoria.BotGear.BG.Min = 880
+Felsoria.BotGear.BG.Max = 920
