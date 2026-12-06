@@ -1,5 +1,6 @@
 
 #include "BotFieldClassAI.h"
+#include "FieldLegionRotation.h"
 #include "Totem.h"
 
 void FieldShamanAI::UpdateTalentType()
@@ -11,6 +12,7 @@ void FieldShamanAI::ResetBotAI()
 {
 	UpdateTalentType();
 	BotFieldAI::ResetBotAI();
+    m_EnhancementWorldRetry.Clear();
 	m_CurrentPattern = ShamanTotemPattern::ShamanTP_None;
 	InitializeSpells(me);
 }
@@ -208,8 +210,104 @@ void FieldShamanAI::ProcessHealthSpell(Unit* pTarget)
 	ProcessDispel();
 }
 
+bool FieldShamanAI::ProcessEnhancementWorldCombat(Unit* target, bool inMelee)
+{
+    constexpr uint32 Enhancement = 263;
+    constexpr uint32 Stormstrike = 17364;
+    constexpr uint32 Stormbringer = 201846;
+    constexpr uint32 Windstrike = 115356;
+    constexpr uint32 Ascendance = 114051;
+    constexpr uint32 Rockbiter = 193786;
+    constexpr uint32 Flametongue = 193796;
+    constexpr uint32 FlametongueBuff = 194084;
+    constexpr uint32 Frostbrand = 196834;
+    constexpr uint32 Hailstorm = 210853;
+    constexpr uint32 CrashLightning = 187874;
+    constexpr uint32 CrashLightningBuff = 187878;
+    constexpr uint32 LavaLash = 60103;
+    constexpr uint32 HotHand = 215785;
+    constexpr uint32 DoomWinds = 204945;
+    constexpr uint32 FeralSpirit = 51533;
+    constexpr uint32 EarthenSpike = 188089;
+    constexpr uint32 Overcharge = 210727;
+    constexpr uint32 LightningBolt = 187837;
+    constexpr uint32 AstralShift = 108271;
+    constexpr uint32 HealingSurge = 188070;
+
+    if (!FieldLegionRotation::Applies(me, target, Enhancement, Stormstrike))
+        return false;
+    if (!FieldLegionRotation::CanFight(me, target) || BotUtility::TryCombatInterrupt(me, target, m_Movement))
+        return true;
+
+    auto cast = [&](uint32 spell, Unit* unit, uint32 repeatDelay = 0) {
+        return FieldLegionRotation::Cast(me, unit, spell, m_Movement, m_EnhancementWorldRetry, repeatDelay);
+    };
+
+    int32 const maelstrom = me->GetPower(POWER_MAELSTROM);
+    float const health = me->GetHealthPct();
+    if (health < 35.0f && cast(AstralShift, me))
+        return true;
+    if ((health < 25.0f || (health < 50.0f && maelstrom >= 20)) && cast(HealingSurge, me))
+        return true;
+
+    bool const ascendance = me->HasAura(Ascendance);
+    bool const overcharge = me->HasAura(Overcharge) || me->HasSpell(Overcharge);
+    bool const crashCleave = me->HasAura(CrashLightningBuff);
+    if (!inMelee)
+    {
+        if (ascendance && (!crashCleave || BalanceDruidRotation::PvePack(me, target, me).SafeSplash) &&
+            (cast(Windstrike, target) || cast(Stormstrike, target)))
+            return true;
+        if (overcharge && maelstrom >= 40 && cast(LightningBolt, target))
+            return true;
+        if (me->GetMaxPower(POWER_MAELSTROM) - maelstrom >= 25)
+            cast(Rockbiter, target);
+        return true;
+    }
+
+    auto const pack = BalanceDruidRotation::PvePack(me, target, me);
+    bool const canCleave = !crashCleave || pack.SafeSplash;
+    auto buffExpiring = [&](uint32 spell) {
+        Aura const* aura = me->GetAura(spell);
+        return !aura || (aura->GetDuration() >= 0 && aura->GetDuration() <= 3000);
+    };
+    if (canCleave && (ascendance || me->HasAura(Stormbringer)) &&
+        ((ascendance && cast(Windstrike, target)) || cast(Stormstrike, target)))
+        return true;
+    if (buffExpiring(FlametongueBuff) && cast(Flametongue, target, 3000))
+        return true;
+    if (maelstrom >= 40 && (me->HasAura(Hailstorm) || me->HasSpell(Hailstorm)) &&
+        buffExpiring(Frostbrand) && cast(Frostbrand, target, 3000))
+        return true;
+
+    Creature const* creature = target->ToCreature();
+    bool const durable = target->GetHealthPct() >= 45.0f && (creature->isElite() || creature->isWorldBoss());
+    if (pack.SafeSplash && (durable || pack.Targets >= 3) && cast(FeralSpirit, me))
+        return true;
+    if (durable && ((!ascendance && cast(Ascendance, me)) ||
+        (maelstrom >= 25 && cast(EarthenSpike, target)) || cast(DoomWinds, me)))
+        return true;
+    if (pack.SafeSplash && pack.Targets >= 2 && (!crashCleave || pack.Targets >= 3) && cast(CrashLightning, target))
+        return true;
+
+    if (canCleave && cast(Stormstrike, target))
+        return true;
+    if (canCleave && me->HasAura(HotHand) && cast(LavaLash, target))
+        return true;
+    if (overcharge && maelstrom >= 60 && cast(LightningBolt, target))
+        return true;
+    if (canCleave && maelstrom >= 75 && cast(LavaLash, target))
+        return true;
+
+    cast(Rockbiter, target);
+    return true;
+}
+
 void FieldShamanAI::ProcessMeleeSpell(Unit* pTarget)
 {
+    if (ProcessEnhancementWorldCombat(pTarget, true))
+        return;
+
 	if (me->HasUnitState(UNIT_STATE_CASTING))
 		return;
 	if (TryRecycleTotem(ShamanTotemPattern::ShamanTP_Melee))
@@ -265,6 +363,9 @@ void FieldShamanAI::ProcessMeleeSpell(Unit* pTarget)
 
 void FieldShamanAI::ProcessRangeSpell(Unit* pTarget)
 {
+    if (ProcessEnhancementWorldCombat(pTarget, false))
+        return;
+
 	if (me->HasUnitState(UNIT_STATE_CASTING))
 		return;
 	if (TryRecycleTotem(ShamanTotemPattern::ShamanTP_Range))

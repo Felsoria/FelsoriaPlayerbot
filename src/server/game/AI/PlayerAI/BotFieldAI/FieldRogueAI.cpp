@@ -4,6 +4,181 @@
 #include "Item.h"
 #include "Bag.h"
 #include "Spell.h"
+#include "FieldLegionRotation.h"
+#include "CellImpl.h"
+#include "GridNotifiersImpl.h"
+#include "ObjectVisitors.hpp"
+
+namespace
+{
+constexpr uint32 Outlaw = 260;
+constexpr uint32 Subtlety = 261;
+constexpr uint32 Stealth = 1784;
+constexpr uint32 SaberSlash = 193315;
+constexpr uint32 PistolShot = 185763;
+constexpr uint32 BladeFlurry = 13877;
+constexpr uint32 SliceAndDice = 5171;
+constexpr uint32 RunThrough = 2098;
+constexpr uint32 Backstab = 53;
+constexpr uint32 Gloomblade = 200758;
+constexpr uint32 Eviscerate = 196819;
+
+bool HasSafeRoguePack(Player* bot, Unit* target, float radius, unsigned additionalTargets)
+{
+    std::list<Unit*> nearby;
+    Trinity::AnyUnfriendlyUnitInObjectRangeCheck check(bot, bot, radius);
+    Trinity::UnitListSearcher<Trinity::AnyUnfriendlyUnitInObjectRangeCheck> searcher(bot, nearby, check);
+    Trinity::VisitNearbyObject(bot, radius, searcher);
+    unsigned engaged = 0;
+    for (Unit* unit : nearby)
+    {
+        if (unit == target || !bot->IsWithinLOSInMap(unit) || unit->isTotem() ||
+            unit->isSpiritService() || unit->GetCreatureType() == CREATURE_TYPE_CRITTER)
+            continue;
+        if (unit->GetCharmerOrOwnerPlayerOrPlayerItself() || BotUtility::IsCombatControl(unit))
+            return false;
+        Unit* victim = unit->getVictim();
+        Player* defender = victim ? victim->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        if (defender != bot && !(defender && bot->GetGroup() && defender->GetGroup() == bot->GetGroup()))
+            return false;
+        if (bot->IsValidAttackTarget(unit))
+            ++engaged;
+    }
+    return engaged >= additionalTargets;
+}
+
+bool NeedsOutlawBuff(Player* bot)
+{
+    if (bot->HasSpell(SliceAndDice))
+    {
+        Aura const* aura = bot->GetAura(SliceAndDice);
+        return !aura || (aura->GetDuration() >= 0 && aura->GetDuration() <= 3000);
+    }
+
+    constexpr uint32 LoadedDice = 240837;
+    constexpr uint32 rollBuffs[] = {193356, 193357, 193358, 193359, 199600, 199603};
+    unsigned activeBuffs = 0;
+    for (uint32 spell : rollBuffs)
+        if (Aura const* aura = bot->GetAura(spell))
+            if (aura->GetDuration() < 0 || aura->GetDuration() > 3000)
+                ++activeBuffs;
+
+    // Felsoria guarantees two buffs with Loaded Dice. Keep any result that already has two.
+    return activeBuffs == 0 || (activeBuffs == 1 && bot->HasAura(LoadedDice));
+}
+}
+
+bool FieldRogueAI::ProcessWorldLegionCombat(Unit* target)
+{
+    bool const outlaw = me->HasSpell(RunThrough) && FieldLegionRotation::Applies(me, target, Outlaw, SaberSlash);
+    bool const subtlety = me->HasSpell(Eviscerate) && (FieldLegionRotation::Applies(me, target, Subtlety, Backstab) ||
+        FieldLegionRotation::Applies(me, target, Subtlety, Gloomblade));
+    if (!outlaw && !subtlety)
+        return false;
+
+    bool const canFight = FieldLegionRotation::CanFight(me, target);
+    bool const inMelee = canFight && me->IsWithinMeleeRange(target);
+    bool const safeCleave = outlaw && inMelee && (me->HasSpell(BladeFlurry) || me->HasAura(BladeFlurry)) &&
+        HasSafeRoguePack(me, target, NOMINAL_MELEE_RANGE, 1);
+    if (outlaw && !safeCleave && me->HasAura(BladeFlurry))
+        me->RemoveOwnedAura(BladeFlurry, me->GetGUID(), 0, AURA_REMOVE_BY_CANCEL);
+    if (!canFight)
+        return true;
+    if (!me->HasAura(Stealth) && (BotUtility::TryCombatInterrupt(me, target, m_Movement) || CastCloakByNeed()))
+        return true;
+
+    constexpr uint32 DeeperStratagem = 193531;
+    int32 const comboLimit = std::min(me->GetMaxPower(POWER_COMBO_POINTS), me->HasSpell(DeeperStratagem) ? 6 : 5);
+    int32 const comboPoints = me->GetComboPoints();
+    int32 const comboSpace = std::max(0, comboLimit - comboPoints);
+    bool const spend = comboPoints > 0 && (comboSpace == 0 || (comboPoints >= 3 && target->GetHealthPct() < 20.0f));
+    if (outlaw)
+        ProcessWorldOutlaw(target, inMelee, safeCleave, comboSpace, spend);
+    else
+        ProcessWorldSubtlety(target, inMelee, comboSpace, spend);
+    return true;
+}
+
+void FieldRogueAI::ProcessWorldOutlaw(Unit* target, bool inMelee, bool safeCleave, int32 comboSpace, bool spend)
+{
+    constexpr uint32 Ambush = 8676;
+    constexpr uint32 Opportunity = 195627;
+    constexpr uint32 Broadside = 193356;
+    constexpr uint32 QuickDraw = 196938;
+    constexpr uint32 RollTheBones = 193316;
+    constexpr uint32 AdrenalineRush = 13750;
+    auto cast = [&](uint32 spell, Unit* unit) {
+        return FieldLegionRotation::Cast(me, unit, spell, m_Movement, m_RogueWorldRetry);
+    };
+
+    if (me->HasAura(Stealth) && !spend && cast(Ambush, target))
+        return;
+    if (inMelee && safeCleave && !me->HasAura(BladeFlurry) && cast(BladeFlurry, me))
+        return;
+
+    int32 const energy = me->GetPower(POWER_ENERGY);
+    if (inMelee && target->GetHealthPct() >= 50.0f && me->GetMaxPower(POWER_ENERGY) - energy >= 35 &&
+        cast(AdrenalineRush, me))
+        return;
+
+    if (spend && inMelee)
+    {
+        uint32 const upkeep = me->HasSpell(SliceAndDice) ? SliceAndDice : RollTheBones;
+        if (target->GetHealthPct() >= 25.0f && NeedsOutlawBuff(me) && cast(upkeep, me))
+            return;
+        cast(RunThrough, target);
+        return;
+    }
+
+    int32 const pistolPoints = 1 + me->HasAura(Broadside) + me->HasSpell(QuickDraw);
+    if (!spend && comboSpace >= pistolPoints && me->HasAura(Opportunity) && cast(PistolShot, target))
+        return;
+    if (inMelee && comboSpace > 0)
+        cast(SaberSlash, target);
+}
+
+void FieldRogueAI::ProcessWorldSubtlety(Unit* target, bool inMelee, int32 comboSpace, bool spend)
+{
+    constexpr uint32 ShadowDance = 185313;
+    constexpr uint32 ShadowDanceAura = 185422;
+    constexpr uint32 SymbolsOfDeath = 212283;
+    constexpr uint32 Nightblade = 195452;
+    constexpr uint32 Shadowstrike = 185438;
+    constexpr uint32 ShurikenStorm = 197835;
+    auto cast = [&](uint32 spell, Unit* unit, uint32 repeatDelay = 0) {
+        return FieldLegionRotation::Cast(me, unit, spell, m_Movement, m_RogueWorldRetry, repeatDelay);
+    };
+
+    bool const stealthed = me->HasAura(Stealth) || me->HasAura(ShadowDanceAura) || me->HasAura(ShadowDance);
+    if (spend && inMelee)
+    {
+        if (target->GetHealthPct() >= 25.0f && BalanceDruidRotation::NeedsDot(me, target, Nightblade, Nightblade) &&
+            cast(Nightblade, target, 3500))
+            return;
+        cast(Eviscerate, target);
+        return;
+    }
+    if (!spend && comboSpace > 0 && stealthed && cast(Shadowstrike, target))
+        return;
+    if (!inMelee)
+        return;
+
+    SpellInfo const* dance = BalanceDruidRotation::Resolve(me, ShadowDance);
+    if (!stealthed && comboSpace >= 2 && target->GetHealthPct() >= 25.0f && me->HasSpell(Shadowstrike) &&
+        dance && !me->HasSpellCooldown(dance->Id) && me->HasChargesForSpell(dance))
+    {
+        if (!me->HasAura(SymbolsOfDeath) && cast(SymbolsOfDeath, me))
+            return;
+        if (me->GetPower(POWER_ENERGY) < 55 || cast(ShadowDance, me))
+            return;
+    }
+
+    if (comboSpace >= 3 && me->HasSpell(ShurikenStorm) && HasSafeRoguePack(me, target, 10.0f, 2) &&
+        cast(ShurikenStorm, me))
+        return;
+    if (comboSpace > 0 && !cast(Gloomblade, target))
+        cast(Backstab, target);
+}
 
 void FieldRogueAI::UpdateTalentType()
 {
@@ -13,6 +188,7 @@ void FieldRogueAI::UpdateTalentType()
 void FieldRogueAI::ResetBotAI()
 {
 	BotFieldAI::ResetBotAI();
+    m_RogueWorldRetry.Clear();
 	m_IsUpedPoison = 0;
 	UpdateTalentType();
 	InitializeSpells(me);
@@ -149,6 +325,9 @@ bool FieldRogueAI::ProcessUpPoison()
 
 bool FieldRogueAI::ProcessNormalSpell()
 {
+    if (me->GetSpecializationId() == Outlaw && me->GetMap() && !me->GetMap()->Instanceable() &&
+        !me->IsInCombat() && me->HasAura(BladeFlurry))
+        me->RemoveOwnedAura(BladeFlurry, me->GetGUID(), 0, AURA_REMOVE_BY_CANCEL);
 	if (!me->IsMounted() && ProcessUpPoison())
 		return true;
 	Unit* pUnit = me->GetSelectedUnit();
@@ -238,6 +417,9 @@ bool FieldRogueAI::ProcessMeleeBlind(Unit* pTarget)
 
 void FieldRogueAI::ProcessMeleeSpell(Unit* pTarget)
 {
+    if (ProcessWorldLegionCombat(pTarget))
+        return;
+
 	if (me->GetSelectedUnit() && !me->IsInCombat() && TryCastSpell(RogueGuard_Sneak, me) == SpellCastResult::SPELL_CAST_OK)
 	{
 		OnCastSneak();
@@ -315,6 +497,9 @@ void FieldRogueAI::ProcessMeleeSpell(Unit* pTarget)
 
 void FieldRogueAI::ProcessRangeSpell(Unit* pTarget)
 {
+    if (ProcessWorldLegionCombat(pTarget))
+        return;
+
 	if (me->GetSelectedUnit() != pTarget)
 		return;
 	if (me->GetSelectedUnit() && me->GetDistance(pTarget) < 20)

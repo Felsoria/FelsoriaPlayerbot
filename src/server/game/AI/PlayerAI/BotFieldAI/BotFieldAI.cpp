@@ -1,6 +1,10 @@
 #include "FelsoriaDynamicBotMetrics.h"
 
 #include "BotFieldAI.h"
+#include "CellImpl.h"
+#include "FieldLegionRotation.h"
+#include "GridNotifiersImpl.h"
+#include "ObjectVisitors.hpp"
 #include "FelsoriaDHDummyLimit.h"
 #include "MoveSplineInit.h"
 #include "BotBGAIMovement.h"
@@ -288,6 +292,7 @@ void BotFieldAI::OnResurrectionRecoveryArrival(Position const& objective)
 
 void BotFieldAI::ResetBotAI()
 {
+    m_WorldMeleeRetry.Clear();
 	m_WorldTravel.Reset();
     m_WorldProgressTarget.Clear();m_WorldBlockedTarget.Clear();
     m_WorldProgressTime=m_WorldBlockedUntil=m_WarfareProgressTime=0;
@@ -1065,6 +1070,203 @@ void BotFieldAI::ProcessCombat(Unit* pTarget)
 		m_Movement->MovementToTarget();
 }
 
+namespace
+{
+BalanceDruidRotation::Pack NearbyWorldPack(Player* bot, Unit* target, Unit* center, float radius)
+{
+    BalanceDruidRotation::Pack pack;
+    std::list<Unit*> nearby;
+    Trinity::AnyUnfriendlyUnitInObjectRangeCheck check(center, bot, radius);
+    Trinity::UnitListSearcher<Trinity::AnyUnfriendlyUnitInObjectRangeCheck> searcher(center, nearby, check);
+    Trinity::VisitNearbyObject(center, radius, searcher);
+    for (Unit* unit : nearby)
+    {
+        if (unit == target || !bot->IsValidAttackTarget(unit) || !bot->InSamePhase(unit) ||
+            !center->IsWithinLOSInMap(unit))
+            continue;
+
+        Unit* victim = unit->getVictim();
+        Player* defender = victim ? victim->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        if (unit->GetCharmerOrOwnerPlayerOrPlayerItself() || BotUtility::IsCombatControl(unit) ||
+            (defender != bot && !(defender && bot->GetGroup() && defender->GetGroup() == bot->GetGroup())))
+            pack.SafeSplash = false;
+        else
+            ++pack.Targets;
+    }
+    return pack;
+}
+
+bool IsDurableWorldTarget(Creature const* target)
+{
+    return target->GetHealthPct() >= 45.0f && (target->isElite() || target->isWorldBoss());
+}
+}
+
+bool BotFieldAI::ProcessWindwalkerWorldCombat(Unit* target)
+{
+    constexpr uint32 Windwalker = 269;
+    constexpr uint32 TigerPalm = 100780;
+    constexpr uint32 BlackoutKick = 100784;
+    constexpr uint32 FreeBlackoutKick = 116768;
+    constexpr uint32 RisingSunKick = 107428;
+    constexpr uint32 FistsOfFury = 113656;
+    constexpr uint32 SpinningCraneKick = 101546;
+    constexpr uint32 WhirlingDragonPunch = 152175;
+    constexpr uint32 WhirlingDragonPunchReady = 196742;
+    constexpr uint32 StrikeOfTheWindlord = 205320;
+    constexpr uint32 TouchOfDeath = 115080;
+    constexpr uint32 TouchOfKarma = 122470;
+    constexpr uint32 Serenity = 152173;
+    constexpr uint32 StormEarthAndFire = 137639;
+    constexpr uint32 EnergizingElixir = 115288;
+    constexpr uint32 ComboStrikes = 115636;
+
+    if (!me->HasSpell(BlackoutKick) || !FieldLegionRotation::Applies(me, target, Windwalker, TigerPalm))
+        return false;
+    if (!FieldLegionRotation::CanFight(me, target) || BotUtility::TryCombatInterrupt(me, target, m_Movement))
+        return true;
+
+    auto cast = [&](uint32 spell, Unit* unit) {
+        return FieldLegionRotation::Cast(me, unit, spell, m_Movement, m_WorldMeleeRetry, 0, true);
+    };
+    Aura* comboStrikes = me->GetAura(ComboStrikes);
+    uint32 const lastAttack = comboStrikes ? uint32(comboStrikes->GetCustomData()) : 0;
+    auto attack = [&](uint32 spell, Unit* unit) {
+        return lastAttack != spell && cast(spell, unit);
+    };
+
+    if (me->GetHealthPct() < 40.0f && cast(TouchOfKarma, target))
+        return true;
+
+    auto const pack = NearbyWorldPack(me, target, me, 12.0f);
+    bool const lastingFight = IsDurableWorldTarget(target->ToCreature()) || (pack.SafeSplash && pack.Targets >= 3);
+    int32 const chi = me->GetPower(POWER_CHI);
+    int32 const chiSpace = me->GetMaxPower(POWER_CHI) - chi;
+    int32 const energy = me->GetPower(POWER_ENERGY);
+    int32 const energySpace = me->GetMaxPower(POWER_ENERGY) - energy;
+    bool const serenity = me->HasAura(Serenity);
+
+    if (lastingFight && attack(TouchOfDeath, target))
+        return true;
+    if (lastingFight && !serenity && !me->HasAura(StormEarthAndFire))
+    {
+        if (me->HasSpell(Serenity))
+        {
+            if (cast(Serenity, me))
+                return true;
+        }
+        else if (chi >= 3 && pack.SafeSplash && cast(StormEarthAndFire, me))
+            return true;
+    }
+    if (!serenity && chi <= 1 && energySpace >= 55 && cast(EnergizingElixir, me))
+        return true;
+
+    if (pack.SafeSplash && me->HasAura(WhirlingDragonPunchReady) && attack(WhirlingDragonPunch, me))
+        return true;
+    if ((serenity || chi >= 2) && pack.Targets <= 2 && attack(RisingSunKick, target))
+        return true;
+    if (pack.SafeSplash && (serenity || chi >= 2) && attack(StrikeOfTheWindlord, target))
+        return true;
+    if (pack.SafeSplash && (serenity || chi >= 3) && attack(FistsOfFury, target))
+        return true;
+    if (pack.SafeSplash && pack.Targets >= 3 && (serenity || chi >= 3) && attack(SpinningCraneKick, me))
+        return true;
+    if ((serenity || chi >= 2) && pack.Targets > 2 && attack(RisingSunKick, target))
+        return true;
+    if ((serenity || me->HasAura(FreeBlackoutKick)) && attack(BlackoutKick, target))
+        return true;
+    if (chiSpace >= 2 && attack(TigerPalm, target))
+        return true;
+    if ((chi >= 3 || (chi > 0 && target->GetHealthPct() < 20.0f)) && attack(BlackoutKick, target))
+        return true;
+
+    // Avoid wasting capped resources when no different attack can be cast.
+    if (lastAttack == TigerPalm && chiSpace >= 2 && energySpace <= 10)
+        cast(TigerPalm, target);
+    else if (lastAttack == BlackoutKick && chi > 0 && chiSpace == 0)
+        cast(BlackoutKick, target);
+    return true;
+}
+
+bool BotFieldAI::ProcessHavocWorldCombat(Unit* target, bool inMelee)
+{
+    constexpr uint32 Havoc = 577;
+    constexpr uint32 ChaosStrike = 162794;
+    constexpr uint32 Annihilation = 201427;
+    constexpr uint32 DemonsBite = 162243;
+    constexpr uint32 DemonBlades = 203555;
+    constexpr uint32 Felblade = 232893;
+    constexpr uint32 ThrowGlaive = 185123;
+    constexpr uint32 BladeDance = 188499;
+    constexpr uint32 DeathSweep = 210152;
+    constexpr uint32 FirstBlood = 206416;
+    constexpr uint32 ChaosCleave = 206475;
+    constexpr uint32 EyeBeam = 198013;
+    constexpr uint32 Demonic = 213410;
+    constexpr uint32 BlindFury = 203550;
+    constexpr uint32 Metamorphosis = 191427;
+    constexpr uint32 MetamorphosisAura = 162264;
+    constexpr uint32 FuryOfTheIllidari = 201467;
+    constexpr uint32 Blur = 198589;
+
+    if (!FieldLegionRotation::Applies(me, target, Havoc, ChaosStrike))
+        return false;
+    if (!FieldLegionRotation::CanFight(me, target) || BotUtility::TryCombatInterrupt(me, target, m_Movement))
+        return true;
+
+    auto cast = [&](uint32 spell, Unit* unit) {
+        return FieldLegionRotation::Cast(me, unit, spell, m_Movement, m_WorldMeleeRetry, 0, true);
+    };
+    if (me->GetHealthPct() < 40.0f && cast(Blur, me))
+        return true;
+    if (!inMelee)
+    {
+        if (me->HasSpell(ThrowGlaive) && NearbyWorldPack(me, target, target, 15.0f).SafeSplash)
+            cast(ThrowGlaive, target);
+        return true;
+    }
+
+    auto const pack = NearbyWorldPack(me, target, me, 12.0f);
+    bool const durable = IsDurableWorldTarget(target->ToCreature());
+    Aura const* metamorphosis = me->GetAura(MetamorphosisAura);
+    bool const demonic = me->HasSpell(Demonic) || me->HasAura(Demonic);
+    int32 const fury = me->GetPower(POWER_FURY);
+    int32 const furySpace = me->GetMaxPower(POWER_FURY) - fury;
+
+    bool const wantsMetamorphosis = demonic ? metamorphosis && metamorphosis->GetDuration() <= 4000 : !metamorphosis;
+    if (pack.SafeSplash && durable && wantsMetamorphosis && fury >= 40 &&
+        NearbyWorldPack(me, target, target, 12.0f).SafeSplash && cast(Metamorphosis, target))
+        return true;
+
+    bool const useBeam = pack.Targets >= 2 || durable || (demonic && !metamorphosis && target->GetHealthPct() >= 25.0f);
+    SpellInfo const* beam = useBeam && pack.SafeSplash ? BalanceDruidRotation::Resolve(me, EyeBeam) : nullptr;
+    bool const beamReady = beam && !me->HasSpellCooldown(beam->Id) && me->HasChargesForSpell(beam) &&
+        NearbyWorldPack(me, target, me, 20.0f).SafeSplash;
+    // Keep the shared Blade Dance cooldown clear for the first Death Sweep after Demonic.
+    bool const enteringDemonic = demonic && !metamorphosis && beamReady;
+    if (pack.SafeSplash && !enteringDemonic && (pack.Targets >= 3 || me->HasSpell(FirstBlood) || me->HasAura(FirstBlood)) &&
+        ((metamorphosis && cast(DeathSweep, me)) || cast(BladeDance, me)))
+        return true;
+
+    bool const blindFury = me->HasSpell(BlindFury) || me->HasAura(BlindFury);
+    if (beamReady && (!blindFury || furySpace >= 45) && cast(EyeBeam, target))
+        return true;
+    if (pack.SafeSplash && (durable || pack.Targets >= 2) && cast(FuryOfTheIllidari, target))
+        return true;
+
+    bool const chaosCleave = me->HasSpell(ChaosCleave) || me->HasAura(ChaosCleave);
+    if (fury >= 40 && (!chaosCleave || pack.SafeSplash) &&
+        ((metamorphosis && cast(Annihilation, target)) || cast(ChaosStrike, target)))
+        return true;
+    if (furySpace >= 30 && cast(Felblade, target))
+        return true;
+    if (!me->HasSpell(DemonBlades) && !me->HasAura(DemonBlades) && cast(DemonsBite, target))
+        return true;
+    if (pack.SafeSplash && me->HasSpell(ThrowGlaive) && NearbyWorldPack(me, target, target, 15.0f).SafeSplash)
+        cast(ThrowGlaive, target);
+    return true;
+}
+
 void BotFieldAI::ProcessMeleeSpell(Unit* target)
 {
     if (!target || me->HasUnitState(UNIT_STATE_CASTING))
@@ -1076,6 +1278,7 @@ void BotFieldAI::ProcessMeleeSpell(Unit* target)
     switch (me->getClass())
     {
     case CLASS_DEMON_HUNTER:
+        if (ProcessHavocWorldCombat(target, true)) return;
         if (me->GetSpecializationId() == 581)
         {
             if (me->GetHealthPct() < 70 && cast(228477)) return; // Soul Cleave
@@ -1088,6 +1291,7 @@ void BotFieldAI::ProcessMeleeSpell(Unit* target)
         }
         break;
     case CLASS_MONK:
+        if (ProcessWindwalkerWorldCombat(target)) return;
         if (cast(107428) || cast(205523) || cast(100784)) return;
         cast(100780); // Rising Sun Kick / Blackout Strike / Blackout Kick / Tiger Palm
         break;
@@ -1100,6 +1304,7 @@ void BotFieldAI::ProcessRangeSpell(Unit* target)
 {
     if (me->getClass() == CLASS_DEMON_HUNTER && target && !me->HasUnitState(UNIT_STATE_CASTING))
     {
+        if (ProcessHavocWorldCombat(target, false)) return;
         uint32 const spell = me->GetSpecializationId() == 581 ? 204157 : 185123;
         if (me->HasSpell(spell))
             TryCastSpell(spell, target); // Throw Glaive, correct specialization variant
