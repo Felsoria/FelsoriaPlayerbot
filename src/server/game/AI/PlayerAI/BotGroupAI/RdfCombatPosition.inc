@@ -1,11 +1,11 @@
 namespace
 {
-float PartyPathLength(Position const& start, PathGenerator const& path)
+float PartyPathLength(Position const& start, std::vector<G3D::Vector3> const& points)
 {
     using namespace FelsoriaMechanics;
     Vec previous{start.GetPositionX(), start.GetPositionY(), start.GetPositionZ()};
     float length = 0.0f;
-    for (auto const& point : path.GetPath())
+    for (auto const& point : points)
     {
         Vec const next{point.x, point.y, point.z};
         length += distance(previous, next);
@@ -31,7 +31,7 @@ bool BotGroupAI::ReachedPartyPosition(Position const& goal, float radius, PathGe
 
     auto const& end = path.GetPath().back();
     float const gap = goal.GetExactDist(end.x, end.y, end.z);
-    if (gap > 0.75f || PartyPathLength(me->GetPosition(), path) + gap > radius + 0.25f)
+    if (gap > 0.75f || PartyPathLength(me->GetPosition(), path.GetPath()) + gap > radius + 0.25f)
         return false;
 
     return me->GetMap()->isInLineOfSight(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ() + 0.75f,
@@ -76,16 +76,110 @@ bool BotGroupAI::TryPartyFollowPath(Position const& goal, float radius)
         LaunchRdfValidatedPath(segment);
 }
 
+bool BotGroupAI::TryCordanaApproachFollow()
+{
+    using namespace FelsoriaMechanics;
+    constexpr uint32 VaultOfTheWardens = 1493;
+    constexpr uint32 CordanaDoor = 246049;
+    // Encounter indices match vault_of_the_wardens.h.
+    constexpr uint32 DoorSpiritEncounter = 4;
+    constexpr uint32 CordanaEncounter = 5;
+    // The instance spawn data puts the door at (4216.83, -297.158, -281.589)
+    // and its guardian at (4234.51, -297.597, -281.4). The arena starts at x=4081.06.
+    constexpr float doorX = 4216.83f;
+    constexpr float approachEndX = 4082.0f;
+
+    Player* leader = m_MasterPlayer;
+    if (me->GetMapId() != VaultOfTheWardens || !leader || leader->IsPlayerBot() || !leader->isAlive() ||
+        !me->isAlive() || me->isInCombat() || m_MechanicOwned || m_StopFollow || m_ForceFlee ||
+        me->HasUnitState(UNIT_STATE_STUNNED | UNIT_STATE_CONFUSED | UNIT_STATE_FLEEING) ||
+        leader->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR))
+        return false;
+
+    Vec const here{me->GetPositionX(), me->GetPositionY(), me->GetPositionZ()};
+    Vec const anchor{leader->GetPositionX(), leader->GetPositionY(), leader->GetPositionZ()};
+    auto onApproachLevel = [](Vec const& p) {
+        return std::isfinite(p.x) && std::fabs(p.y + 297.5f) <= 8.0f && std::fabs(p.z + 281.5f) <= 2.5f;
+    };
+    if (here.x < approachEndX || here.x > 4235.0f || anchor.x > here.x - 1.0f || anchor.x < 4020.0f ||
+        !onApproachLevel(here) || !onApproachLevel(anchor))
+        return false;
+
+    auto blocked = [&](char const* reason) {
+        if (m_RdfTraceTick == 10000)
+            TC_LOG_INFO(LOG_FILTER_LFG, "VAULT_CORDANA_APPROACH_BLOCKED account=%u reason=%s bot=(%.2f,%.2f,%.2f) leader=(%.2f,%.2f,%.2f)",
+                me->GetSession()->GetAccountId(), reason, here.x, here.y, here.z, anchor.x, anchor.y, anchor.z);
+        return false;
+    };
+
+    InstanceScript* instance = me->GetInstanceScript();
+    if (!instance || instance->GetBossState(DoorSpiritEncounter) != DONE ||
+        instance->GetBossState(CordanaEncounter) == IN_PROGRESS ||
+        instance->GetBossState(CordanaEncounter) == DONE)
+        return blocked("encounter_state");
+
+    if (here.x >= doorX - 2.0f)
+    {
+        GameObject* door = me->FindNearestGameObject(CordanaDoor, 25.0f);
+        if (!door || !door->IsInWorld() || !door->isSpawned() || !me->InSamePhase(door) ||
+            door->GetGoState() != GO_STATE_ACTIVE)
+            return blocked("door_not_open");
+    }
+
+    for (GroupReference* ref = me->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        if (Player* member = ref->getSource())
+            if (member->IsInWorld() && member->GetMap() == me->GetMap() && member->isInCombat())
+                return false;
+
+    float const dx = anchor.x - here.x;
+    float const dy = anchor.y - here.y;
+    float const horizontal = std::sqrt(dx * dx + dy * dy);
+    float const maxFraction = std::min((approachEndX - here.x) / dx, (horizontal - 1.5f) / horizontal);
+    auto floor = [&](Vec point) {
+        return me->GetHeight(point.x, point.y, point.z + 2.0f, true, 6.0f);
+    };
+    auto sight = [&](Vec a, Vec b) {
+        return me->GetMap()->isInLineOfSight(a.x, a.y, a.z + 0.75f, b.x, b.y, b.z + 0.75f, me->GetPhases());
+    };
+    for (float distance : {12.0f, 6.0f, 3.0f})
+    {
+        float const fraction = std::min(distance / horizontal, maxFraction);
+        if (fraction * horizontal < 1.0f)
+            break;
+
+        Vec end = lerp(here, anchor, fraction);
+        end.z = floor(end);
+        if (!onApproachLevel(end) || !walkableEscape({here, end}, floor, sight, 13.0f))
+            continue;
+
+        Movement::PointsArray points{{here.x, here.y, here.z}, {end.x, end.y, end.z}};
+        if (LaunchPartyValidatedRoute(points))
+        {
+            if (m_RdfTraceTick == 10000)
+                TC_LOG_INFO(LOG_FILTER_LFG, "VAULT_CORDANA_APPROACH_WALK account=%u x=%.2f toX=%.2f",
+                    me->GetSession()->GetAccountId(), here.x, end.x);
+            return true;
+        }
+    }
+
+    return blocked("no_safe_ground_segment");
+}
+
 // FELSORIA_DUNGEON_COMBAT_V1: no second pathfinder or floor projection.
 bool BotGroupAI::LaunchRdfValidatedPath(PathGenerator const& path)
 {
-    if(m_MechanicOwned || PathApproachesBlockedBoss(path))return false;
-    auto const& points=path.GetPath();
-    if(points.size()<2 || !(path.GetPathType()&PATHFIND_NORMAL) ||
+    if(!(path.GetPathType()&PATHFIND_NORMAL) ||
        (path.GetPathType()&(PATHFIND_NOPATH|PATHFIND_NOT_USING_PATH|PATHFIND_INCOMPLETE|PATHFIND_SHORTCUT|PATHFIND_SHORT)))return false;
+    return LaunchPartyValidatedRoute(path.GetPath());
+}
+
+bool BotGroupAI::LaunchPartyValidatedRoute(std::vector<G3D::Vector3> const& points)
+{
+    if (points.size() < 2 || m_MechanicOwned || PathApproachesBlockedBoss(points))
+        return false;
     auto const& end=points.back();
     if (UsesGroundPartyPathing() && me->GetPosition().GetExactDist(end.x, end.y, end.z) < 0.25f &&
-        PartyPathLength(me->GetPosition(), path) < 0.25f)
+        PartyPathLength(me->GetPosition(), points) < 0.25f)
         return false;
     std::vector<FelsoriaMechanics::Vec> route;
     route.push_back({me->GetPositionX(),me->GetPositionY(),me->GetPositionZ()});
@@ -182,7 +276,7 @@ bool BotGroupAI::ProcessRdfCombatPosition(Unit* target,float minRange,float maxR
         float const direct = me->GetPosition().GetExactDist(end.x, end.y, end.z);
         // A wall makes the straight-line distance a poor budget for a walk.
         float const limit = cornerRoute ? (detour ? 18.0f : 55.0f) : std::min(55.0f, direct * 1.75f + 4.0f);
-        if (PartyPathLength(me->GetPosition(), path) > limit)
+        if (PartyPathLength(me->GetPosition(), points) > limit)
             return false;
         // Expanded approaches must not body-pull a new pack.
         for(Creature* creature:idleCreatures){

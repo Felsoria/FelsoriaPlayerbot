@@ -156,7 +156,7 @@ protected:
     bool ProcessMountFollow();
     bool ShouldBlockBossPull(Unit* target);
     bool ProcessBossPullSafety();
-    bool PathApproachesBlockedBoss(PathGenerator const& path);
+    bool PathApproachesBlockedBoss(std::vector<G3D::Vector3> const& points);
     bool m_MechanicOwned=false,m_MechanicMoving=false;
     uint32 m_MechanicTick=0,m_MechanicLog=0,m_MechanicMap=0,m_MechanicInstance=0;
     uint32 m_MechanicBlockedUntil=0;
@@ -178,6 +178,8 @@ protected:
     bool UsesGroundPartyPathing() const;
     bool ReachedPartyPosition(Position const& goal, float radius, PathGenerator const& path) const;
     bool TryPartyFollowPath(Position const& goal, float radius);
+    bool TryCordanaApproachFollow();
+    bool LaunchPartyValidatedRoute(std::vector<G3D::Vector3> const& points);
     uint32 m_PartyFollowTick = 0;
     // FELSORIA_DUNGEON_COMBAT_V1: execute the path that was actually validated.
     bool LaunchRdfValidatedPath(PathGenerator const& path);
