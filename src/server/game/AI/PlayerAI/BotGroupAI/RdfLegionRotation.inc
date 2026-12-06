@@ -2,6 +2,7 @@
 #include "RdfRotationPolicy.h"
 #include "../BalanceDruidRotation.h"
 #include "../FelsoriaCombatPolicy.h"
+#include "../HunterRotation.h"
 #include "SpellAuras.h"
 #include "SpellTargetInfo.h"
 #include <cstring>
@@ -494,30 +495,21 @@ bool BotGroupAI::ProcessRdfLegionRotation(Unit* enemy, bool partyCombat)
         if((true) && C("Crusader Strike",enemy))return true;
         break;
     case 253:
-    {
-        constexpr uint32 BeastCleave = 118455;
-        Pet const* pet = me->GetPet();
         if((boss) && C("Aspect of the Wild",me))return true;
         if((true) && C("Bestial Wrath",me))return true;
-        if (adds >= 3 && pet && pet->isAlive())
-        {
-            Aura const* beastCleave = pet->GetAura(BeastCleave, me->GetGUID());
-            if ((!beastCleave || (!beastCleave->IsPermanent() && beastCleave->GetDuration() <= 1500)) &&
-                C("Multi-Shot", enemy))
-                return true;
-        }
+        if (adds >= 3 && HunterRotation::NeedsBeastCleave(me, enemy, HunterRotation::EngagedPveTargets(me, enemy)) &&
+            C("Multi-Shot", enemy)) return true;
         if((true) && C("Kill Command",enemy))return true;
         if((true) && C("Dire Frenzy",enemy))return true;
         if((true) && C("Dire Beast",enemy))return true;
         if((boss) && C("Titan's Thunder",me))return true;
         if((P(POWER_FOCUS)>60) && C("Cobra Shot",enemy))return true;
         break;
-    }
     case 254:
         if((boss) && C("Trueshot",me))return true;
         if((true) && C("Windburst",enemy))return true;
-        if((A(enemy,185365)) && C("Marked Shot",enemy))return true;
-        if((A(enemy,187131)) && C("Aimed Shot",enemy))return true;
+        if (enemy->HasAura(185365, me->GetGUID()) && C("Marked Shot", enemy)) return true;
+        if (enemy->HasAura(187131, me->GetGUID()) && C("Aimed Shot", enemy)) return true;
         if((adds>=3) && C("Multi-Shot",enemy))return true;
         if((P(POWER_FOCUS)>85) && C("Aimed Shot",enemy))return true;
         if((true) && C("Arcane Shot",enemy))return true;
@@ -526,7 +518,7 @@ bool BotGroupAI::ProcessRdfLegionRotation(Unit* enemy, bool partyCombat)
         if((boss) && C("Aspect of the Eagle",me))return true;
         if((missing("Lacerate",enemy,3000)) && C("Lacerate",enemy))return true;
         if((stacks(me,190931)>=5) && C("Fury of the Eagle",enemy))return true;
-        if((true) && C("Mongoose Bite",enemy))return true;
+        if (HunterRotation::ShouldSpendMongooseBite(me) && C("Mongoose Bite", enemy)) return true;
         if((true) && C("Explosive Trap",enemy))return true;
         if((true) && C("Flanking Strike",enemy))return true;
         if((adds>=3) && C("Carve",enemy))return true;
