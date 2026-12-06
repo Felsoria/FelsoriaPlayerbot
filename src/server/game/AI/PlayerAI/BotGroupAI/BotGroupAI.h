@@ -38,6 +38,7 @@ public:
     // Called by the native spell validator for bot and bot-owned pet spells.
     bool BlocksBossPullSpell(SpellInfo const* spell,Unit* caster,Unit* target,Position const* destination);
     bool BlocksBossPullAttack(Unit* target) { return ShouldBlockBossPull(target); }
+    void RecordFrostGcdCast(uint32 spellId, ObjectGuid const& target);
     bool AllowsDungeonRoute(std::vector<FelsoriaMechanics::Vec> const& route);
     void ResetDungeonMovementAfterTeleport();
     bool SuppressDungeonTankFlee();
@@ -227,6 +228,12 @@ protected:
 	uint32 m_RdfRotSpec = 0;
 	uint32 m_RdfRotCatalogTime = 0;
 	uint32 m_RdfRotLastSpell = 0;
+    struct FrostGcdCast
+    {
+        uint32 spellId = 0;
+        ObjectGuid target;
+        uint32 launchedAt = 0;
+    } m_RdfFrostGcdCast;
     FelsoriaCombatPolicy::CooldownGate m_RdfDefensiveGate, m_RdfGroupGate;
 	uint32 m_RdfRotLog = 0;
 	std::map<std::string, uint32> m_RdfRotCatalog;
