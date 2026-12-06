@@ -61,7 +61,7 @@
     case 253:
         if((burst) && C("Aspect of the Wild",me))return true;
         if((true) && C("Bestial Wrath",me))return true;
-        if((safeAoE && adds>=3 && !A(me,118455)) && C("Multi-Shot",enemy))return true;
+        if (safeAoE && HunterRotation::NeedsBeastCleave(me, enemy, adds) && C("Multi-Shot", enemy)) return true;
         if((true) && C("Kill Command",enemy))return true;
         if((true) && C("Dire Frenzy",enemy))return true;
         if((true) && C("Dire Beast",enemy))return true;
@@ -71,8 +71,8 @@
     case 254:
         if((burst) && C("Trueshot",me))return true;
         if((true) && C("Windburst",enemy))return true;
-        if((A(enemy,185365)) && C("Marked Shot",enemy))return true;
-        if((A(enemy,187131)) && C("Aimed Shot",enemy))return true;
+        if (enemy->HasAura(185365, me->GetGUID()) && C("Marked Shot", enemy)) return true;
+        if (enemy->HasAura(187131, me->GetGUID()) && C("Aimed Shot", enemy)) return true;
         if((safeAoE && adds>=3) && C("Multi-Shot",enemy))return true;
         if((P(POWER_FOCUS)>85) && C("Aimed Shot",enemy))return true;
         if((true) && C("Arcane Shot",enemy))return true;
@@ -81,7 +81,7 @@
         if((burst) && C("Aspect of the Eagle",me))return true;
         if((missing("Lacerate",enemy,3000)) && C("Lacerate",enemy))return true;
         if((stacks(me,190931)>=5) && safeAoE && C("Fury of the Eagle",enemy))return true;
-        if((true) && C("Mongoose Bite",enemy))return true;
+        if (HunterRotation::ShouldSpendMongooseBite(me) && C("Mongoose Bite", enemy)) return true;
         if((true) && safeAoE && C("Explosive Trap",enemy))return true;
         if((true) && safeAoE && C("Flanking Strike",enemy))return true;
         if((safeAoE && adds>=3) && C("Carve",enemy))return true;

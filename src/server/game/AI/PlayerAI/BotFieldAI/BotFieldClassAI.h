@@ -233,7 +233,8 @@ public:
 	void OnLevelUp(uint32 talentType) override;
 
 protected:
-	uint32 GetManaPowerPer();
+    bool IsMeleeBotAI() override;
+    bool IsRangeBotAI() override;
 	void UpdateTalentType();
 	bool NeedFlee() override;
 	void ProcessFlee() override;

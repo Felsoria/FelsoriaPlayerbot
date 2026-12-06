@@ -44,6 +44,7 @@ struct BotGlobleSchedule
 	uint32 parameter3;
 	uint32 parameter4;
 	uint32 parameter5;
+	uint32 specializationId = 0; // Exact Legion spec for a preparation schedule.
 
 	uint32 scheduleState;
 	int32 processTick;

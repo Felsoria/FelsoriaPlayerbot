@@ -1476,7 +1476,7 @@ class Player : public Unit, public GridObject<Player>
         uint32 FindTalentType();
         bool AIEquipItem(uint32 entry);
         bool CheckNeedTenacityFlush();
-        bool ResetPlayerToLevel(uint32 level, uint32 talent = 3, bool needTenacity = false);
+        bool ResetPlayerToLevel(uint32 level, uint32 talent = 3, bool needTenacity = false, uint32 specializationId = 0);
         bool IsSettingFinish();
         void SupplementAmmo();
         void OnLevelupToBotAI();

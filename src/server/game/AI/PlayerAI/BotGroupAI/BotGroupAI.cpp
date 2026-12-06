@@ -1639,6 +1639,7 @@ void BotGroupAI::ResetBotAI()
 
 	m_CruxHealTarget = ObjectGuid::Empty;
 	m_SeduceTarget = ObjectGuid::Empty;
+    m_RdfFrostGcdCast = {};
 	m_Flee.Clear();
 	m_MeleeFleeTick = 0;
 }

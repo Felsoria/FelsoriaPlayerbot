@@ -1,6 +1,8 @@
 
 #include "BotFieldClassAI.h"
 #include "BotBGAIMovement.h"
+#include "Config.h"
+#include "HunterRotation.h"
 #include "PlayerBotSession.h"
 #include "Pet.h"
 
@@ -28,6 +30,8 @@ void FieldHunterAI::OnLevelUp(uint32 talentType)
 {
 	if (talentType < 3)
 		m_BotTalentType = talentType;
+    m_IsMeleeBot = IsMeleeBotAI();
+    m_IsRangeBot = IsRangeBotAI();
 	InitializeSpells(me);
 	if (Pet* pet = me->GetPet())
 	{
@@ -37,14 +41,20 @@ void FieldHunterAI::OnLevelUp(uint32 talentType)
 	m_IsSupplemented = false;
 }
 
-uint32 FieldHunterAI::GetManaPowerPer()
+bool FieldHunterAI::IsMeleeBotAI()
 {
-	float per = (float)me->GetPower(POWER_MANA) / (float)me->GetMaxPower(POWER_MANA);
-	return (uint32)(per * 100);
+    return me->GetSpecializationId() == HunterRotation::Survival;
+}
+
+bool FieldHunterAI::IsRangeBotAI()
+{
+    return !IsMeleeBotAI();
 }
 
 bool FieldHunterAI::NeedFlee()
 {
+    if (IsMeleeBotAI())
+        return false;
 	if (m_Flee.Fleeing())
 		return true;
 	if (RangeEnemyListByTargetIsMe(NEEDFLEE_CHECKRANGE).size() > 0)
@@ -189,7 +199,7 @@ bool FieldHunterAI::ProcessNormalSpell()
 		if (pPet && !pPet->IsAlive())
 		{
 			m_Movement->ClearMovement();
-			return TryCastSpell(HunterIDLE_RevivePet, pPet) == SpellCastResult::SPELL_CAST_OK;
+			return TryCastSpell(HunterIDLE_RevivePet, me) == SpellCastResult::SPELL_CAST_OK;
 		}
 		else if (pPet && pPet->GetHealthPct() < 85 && !pPet->HasAura(HunterAssist_HealPet))
 		{
@@ -232,107 +242,97 @@ bool FieldHunterAI::ProcessNormalSpell()
 
 void FieldHunterAI::ProcessMeleeSpell(Unit* pTarget)
 {
+    if (IsMeleeBotAI())
+        ProcessRangeSpell(pTarget);
 }
 
 void FieldHunterAI::ProcessRangeSpell(Unit* pTarget)
 {
-	uint32 manaPct = GetManaPowerPer();
-	Pet* pPet = me->GetPet();
-	if (!pPet && TryCastSpell(HunterIDLE_SummonPet, me) == SpellCastResult::SPELL_CAST_OK)
-		return;
-	PetAction(pPet, pTarget);
-	if (pPet && pPet->IsAlive() && manaPct > 15)
-	{
-		if (pPet->GetHealthPct() < 75 && !pPet->HasAura(HunterAssist_HealPet) && TryCastSpell(HunterAssist_HealPet, pPet) == SpellCastResult::SPELL_CAST_OK)
-			return;
-	}
-	if (manaPct > 75)
-	{
-		if (HunterIDLE_DragonAura)
-		{
-			if (!me->HasAura(HunterIDLE_DragonAura) && TryCastSpell(HunterIDLE_DragonAura, me) == SpellCastResult::SPELL_CAST_OK)
-				return;
-		}
-		else
-		{
-			if (!me->HasAura(HunterIDLE_EagleAura) && TryCastSpell(HunterIDLE_EagleAura, me) == SpellCastResult::SPELL_CAST_OK)
-				return;
-		}
-	}
-	else if (manaPct < 20)
-	{
-		if (!me->HasAura(HunterIDLE_ManaAura) && TryCastSpell(HunterIDLE_ManaAura, me) == SpellCastResult::SPELL_CAST_OK)
-			return;
-	}
-	if (manaPct < 20)
-	{
-		if (!pTarget->HasAura(HunterDebug_Mana) && TryCastSpell(HunterDebug_Mana, pTarget) == SpellCastResult::SPELL_CAST_OK)
-			return;
-	}
-	else if (manaPct > 40)
-	{
-		if (!pTarget->HasAura(HunterDebug_Damage) && TryCastSpell(HunterDebug_Damage, pTarget) == SpellCastResult::SPELL_CAST_OK)
-			return;
-	}
+    if (!pTarget || !pTarget->isAlive() || !me->IsValidAttackTarget(pTarget) ||
+        me->HasUnitState(UNIT_STATE_CASTING) || BotUtility::IsCombatControl(pTarget))
+        return;
 
-	NearUnitVec& selMeEnemys = RangeEnemyListByTargetIsMe(BOTAI_RANGESPELL_DISTANCE);
-	if (selMeEnemys.size() > 0)
-	{
-		if (selMeEnemys.size() > 1 && TryCastSpell(HunterAssist_FalseDead, me) == SpellCastResult::SPELL_CAST_OK)
-			return;
-		Unit* pRndPlayer = selMeEnemys[urand(0, selMeEnemys.size() - 1)];
-		if (HunterTrap_FarFrozen && pRndPlayer != pTarget && TryCastSpell(HunterTrap_FarFrozen, pRndPlayer) == SpellCastResult::SPELL_CAST_OK)
-			return;
-		if (m_BotTalentType == 2 && HunterDebug_Sleep && pRndPlayer != pTarget && TryCastSpell(HunterDebug_Sleep, pRndPlayer) == SpellCastResult::SPELL_CAST_OK)
-			return;
-	}
+    float const focus = me->GetPowerPct(POWER_FOCUS);
+    bool const audit = sConfigMgr->GetIntDefault("PlayerBot.CombatSpellAudit", 0) != 0;
+    auto cast = [&](uint32 spellId, Unit* target)
+    {
+        if (!me->HasSpell(spellId) || TryCastSpell(spellId, target) != SPELL_CAST_OK)
+            return false;
+        if (audit)
+            TC_LOG_INFO(LOG_FILTER_PLAYER, "HUNTER_ROTATION_CAST account=%u spec=%u mode=world spell=%u focus=%.1f target=%s",
+                me->GetSession()->GetAccountId(), me->GetSpecializationId(), spellId, double(focus), target->GetName());
+        return true;
+    };
 
-	Unit* pCastEnemy = RandomRangeEnemyByCasting(BOTAI_RANGESPELL_DISTANCE);
-	if (pCastEnemy)
-	{
-		if (m_BotTalentType == 1 && HunterShot_Silence && TryCastSpell(HunterShot_Silence, pCastEnemy) == SpellCastResult::SPELL_CAST_OK)
-			return;
-		else if (m_BotTalentType == 2 && HunterShot_CharmShot && TryCastSpell(HunterShot_CharmShot, pCastEnemy) == SpellCastResult::SPELL_CAST_OK)
-			return;
-	}
+    Pet* pet = me->GetPet();
+    if (!pet && cast(HunterIDLE_SummonPet, me))
+        return;
+    bool const activePet = pet && pet->isAlive() && pet->IsInWorld() && pet->GetMap() == me->GetMap() && me->InSamePhase(pet);
+    if (activePet)
+    {
+        PetAction(pet, pTarget);
+        if (pet->GetHealthPct() < 65.0f && !pet->HasAura(136) && !pet->HasAura(HunterAssist_HealPet) &&
+            (cast(136, pet) || cast(HunterAssist_HealPet, pet))) // Mend Pet
+            return;
+    }
+    if (BotUtility::TryCombatInterrupt(me, pTarget, m_Movement))
+        return;
 
-	NearUnitVec& targetRanges = RangeEnemyListByTargetRange(pTarget, NEEDFLEE_CHECKRANGE);
-	if (targetRanges.size() > 5)
-	{
-		if (HunterShot_MulShot && TryCastSpell(HunterShot_MulShot, pTarget) == SpellCastResult::SPELL_CAST_OK)
-			return;
-		if (HunterShot_AOEShot && TryCastSpell(HunterShot_AOEShot, pTarget) == SpellCastResult::SPELL_CAST_OK)
-			return;
-	}
-
-	if (HunterShot_KillShot && pTarget->GetHealthPct() < 20 && TryCastSpell(HunterShot_KillShot, pTarget) == SpellCastResult::SPELL_CAST_OK)
-		return;
-	if (!pTarget->HasAura(HunterAssist_Stamp) && TryCastSpell(HunterAssist_Stamp, pTarget) == SpellCastResult::SPELL_CAST_OK)
-		return;
-	if (TryCastSpell(HunterAssist_FastSpeed, me) == SpellCastResult::SPELL_CAST_OK)
-		return;
-	if (pTarget->GetTargetGUID() == me->GetGUID())
-	{
-		if (TryCastSpell(HunterShot_Shock, pTarget) == SpellCastResult::SPELL_CAST_OK)
-			return;
-		if (m_BotTalentType == 1 && HunterShot_Aim && TryCastSpell(HunterShot_Aim, pTarget) == SpellCastResult::SPELL_CAST_OK)
-			return;
-		if (TryCastSpell(HunterShot_MgcShot, pTarget) == SpellCastResult::SPELL_CAST_OK)
-			return;
-		if (m_BotTalentType == 2 && HunterShot_Explode && TryCastSpell(HunterShot_Explode, pTarget) == SpellCastResult::SPELL_CAST_OK)
-			return;
-	}
-	else
-	{
-		if (m_BotTalentType == 1 && HunterShot_Aim && TryCastSpell(HunterShot_Aim, pTarget) == SpellCastResult::SPELL_CAST_OK)
-			return;
-		if (TryCastSpell(HunterShot_MgcShot, pTarget) == SpellCastResult::SPELL_CAST_OK)
-			return;
-		if (m_BotTalentType == 2 && HunterShot_Explode && TryCastSpell(HunterShot_Explode, pTarget) == SpellCastResult::SPELL_CAST_OK)
-			return;
-		if (TryCastSpell(HunterShot_Cast, pTarget) == SpellCastResult::SPELL_CAST_OK)
-			return;
-	}
+    Creature const* creature = pTarget->ToCreature();
+    bool const boss = creature && (creature->IsDungeonBoss() || creature->isWorldBoss());
+    unsigned const engaged = pTarget->GetCharmerOrOwnerPlayerOrPlayerItself() ? 0u :
+        HunterRotation::EngagedPveTargets(me, pTarget);
+    switch (me->GetSpecializationId())
+    {
+    case HunterRotation::BeastMastery:
+        if (activePet)
+        {
+            if (boss && cast(193530, me)) return; // Aspect of the Wild
+            if (cast(19574, me)) return; // Bestial Wrath
+            if (HunterRotation::NeedsBeastCleave(me, pTarget, engaged) && cast(2643, pTarget)) return;
+            if (cast(34026, pTarget)) return; // Kill Command
+            if (cast(217200, pTarget) || cast(120679, pTarget)) return; // Dire Frenzy / Dire Beast
+        }
+        if ((!activePet || !me->HasSpell(34026) || focus >= 70.0f) && cast(193455, pTarget)) return; // Cobra Shot
+        break;
+    case HunterRotation::Marksmanship:
+    {
+        auto mark = pTarget->GetAura(185365, me->GetGUID());
+        auto vulnerable = pTarget->GetAura(187131, me->GetGUID());
+        auto aimedShot = sSpellMgr->GetSpellInfo(19434);
+        if (boss && cast(193526, me)) return; // Trueshot
+        if (mark && engaged && cast(185901, pTarget)) return; // Marked Shot
+        if (vulnerable && aimedShot && vulnerable->GetDuration() > int32(aimedShot->CalcCastTime(me)) &&
+            cast(19434, pTarget)) return;
+        if (cast(204147, pTarget)) return; // Windburst
+        if (engaged >= 3 && (me->HasAura(223138) || me->HasAura(193526)) && cast(2643, pTarget)) return;
+        if (focus >= 85.0f && cast(19434, pTarget)) return;
+        if (engaged >= 3 && cast(2643, pTarget)) return;
+        if (engaged && cast(214579, pTarget)) return; // Sidewinders
+        break;
+    }
+    case HunterRotation::Survival:
+    {
+        if (!me->IsWithinMeleeRange(pTarget))
+            return;
+        auto lacerate = pTarget->GetAura(185855, me->GetGUID());
+        auto fury = me->GetAura(HunterRotation::MongooseFury);
+        if (boss && cast(186289, me)) return; // Aspect of the Eagle
+        if (fury && fury->GetStackAmount() >= 5 && engaged && cast(203415, pTarget)) return; // Fury of the Eagle
+        if ((!lacerate || (lacerate->GetDuration() >= 0 && lacerate->GetDuration() <= 3000)) &&
+            cast(185855, pTarget)) return;
+        if (HunterRotation::ShouldSpendMongooseBite(me) && cast(HunterRotation::MongooseBite, pTarget)) return;
+        if (activePet && cast(202800, pTarget)) return; // Flanking Strike
+        if (engaged >= 3 && (cast(212436, pTarget) || cast(187708, pTarget))) return; // Butchery / Carve
+        cast(186270, pTarget); // Raptor Strike
+        return;
+    }
+    default:
+        break;
+    }
+    // Hunters who have not yet trained the spec's filler still use their learned shot.
+    if (!cast(185358, pTarget)) // Arcane Shot
+        cast(3044, pTarget);
 }
 
 void FieldHunterAI::PetAction(Pet* pPet, Unit* pTarget)

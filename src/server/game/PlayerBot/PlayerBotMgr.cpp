@@ -2731,11 +2731,54 @@ void PlayerBotMgr::PruneDynamicCache()
     }
 }
 
+ChrSpecializationEntry const* PlayerBotMgr::SelectDynamicSpecialization(DynamicLease const& lease,
+    std::vector<uint8> const& classes) const
+{
+    // The audited pool is level 110. Preserve leveling and hero-intro setup.
+    if (lease.targetLevel != 110 || (lease.purpose == 1 && (lease.targetInstance || HeroStarterClass(lease.targetMap))) ||
+        (lease.purpose != 1 && !lease.role))
+        return nullptr;
+
+    std::map<uint32, uint32> active;
+    for (auto const& entry : m_dynamicLeases)
+    {
+        DynamicLease const& other = entry.second;
+        if (other.purpose == lease.purpose && (other.guid || other.creating) &&
+            other.specializationId && !other.retiring && !other.quarantined)
+            ++active[other.specializationId];
+    }
+
+    // Count pending creates as well as active bots. When current usage ties,
+    // rotate through past assignments even when a prior group has disbanded.
+    std::vector<ChrSpecializationEntry const*> candidates;
+    std::pair<uint32, uint64> bestScore;
+    for (uint8 klass : classes)
+        for (uint8 index = 0; index < MAX_SPECIALIZATIONS; ++index)
+        {
+            ChrSpecializationEntry const* spec = sDB2Manager.GetChrSpecializationByIndex(klass, index);
+            if (!spec || (lease.role && FelsoriaBGRole::Mask(spec->Role) != lease.role))
+                continue;
+            auto previous = m_dynamicSpecializationAssignments.find({lease.purpose, spec->ID});
+            uint64 const assignments = previous == m_dynamicSpecializationAssignments.end() ? 0 : previous->second;
+            auto const score = std::make_pair(active[spec->ID], assignments);
+            if (candidates.empty() || score < bestScore)
+            {
+                candidates.clear();
+                bestScore = score;
+            }
+            if (score == bestScore)
+                candidates.push_back(spec);
+        }
+
+    return candidates.empty() ? nullptr : candidates[urand(0, uint32(candidates.size() - 1))];
+}
+
 uint32 PlayerBotMgr::ReuseDynamicWorldBot(uint32 plannedAccount)
 {
     DynamicLease& plan = m_dynamicLeases[plannedAccount];
     if (plan.purpose != 1 || sConfigMgr->GetIntDefault("LegionForge.DynamicBots.WorldCacheLimit", 50) <= 0) return 0;
     uint32 account = 0;
+    uint8 klass = 0;
     uint32 requiredClass = GetDynamicAreaRequiredClass(plan.targetMap, plan.targetZone, plan.targetArea);
     for (auto const& candidate : m_dynamicLeases)
     {
@@ -2753,11 +2796,17 @@ uint32 PlayerBotMgr::ReuseDynamicWorldBot(uint32 plannedAccount)
         PlayerBotSession* session = dynamic_cast<PlayerBotSession*>(sWorld->FindSession(candidate.first).get());
         if (!session || !session->DynamicOffline() || session->DynamicOperationBusy() || session->DynamicWritesPending()) continue;
         account = candidate.first;
+        klass = uint8(character.profession);
         break;
     }
     if (!account) return 0;
     uint32 guid = m_dynamicLeases[account].guid;
     DynamicLease assigned = plan;
+    if (ChrSpecializationEntry const* spec = SelectDynamicSpecialization(plan, {klass}))
+    {
+        assigned.specializationId = spec->ID;
+        ++m_dynamicSpecializationAssignments[{plan.purpose, spec->ID}];
+    }
     assigned.guid = guid;
     assigned.operation = ++m_dynamicNextOperation;
     assigned.changedAt = getMSTime() - 1501;
@@ -2944,7 +2993,8 @@ void PlayerBotMgr::CreateDynamicCharacter()
         if (lease.purpose == 3 && sConfigMgr->GetBoolDefault("Felsoria.Battleground.LanguageTeams.Enable", false) &&
             (!lease.bgLanguageGroup || !lease.bgOriginRealm))
             continue;
-        uint8 klass = eligible[urand(0, uint32(eligible.size() - 1))];
+        ChrSpecializationEntry const* specialization = SelectDynamicSpecialization(lease, eligible);
+        uint8 klass = specialization ? specialization->ClassID : eligible[urand(0, uint32(eligible.size() - 1))];
         uint8 nativeRace = starter ? NativeStarterRace(starter, klass, lease.team, lease.targetLevel) : RACE_NONE;
         WorldPacket packet = BuildCreatePlayerData(lease.team == TEAM_ALLIANCE, klass, lease.targetLevel, nativeRace);
         uint64 operation = ++m_dynamicNextOperation;
@@ -2958,6 +3008,9 @@ void PlayerBotMgr::CreateDynamicCharacter()
         }
         if(FelsoriaGilneasEntry::Fast(lease.purpose,lease.queueId))FelsoriaGilneasEntry::Record(now,account,"create_requested",0,0,0,uint32(now-lease.allocatedAt));
         m_dynamicCreateCursor = account;
+        lease.specializationId = specialization ? specialization->ID : 0;
+        if (specialization)
+            ++m_dynamicSpecializationAssignments[{lease.purpose, specialization->ID}];
         lease.operation = operation;
         lease.writes = session->DynamicWriteFence();
         lease.createStartedAt = now;
@@ -4018,12 +4071,16 @@ void PlayerBotMgr::UpdateDynamicBots()
             BotGlobleSchedule setting(BotGlobleScheduleType::BGSType_Settting, 0);
             setting.parameter1 = lease.targetLevel;
             setting.parameter2 = lease.targetLevel;
-            setting.parameter3 = GetScheduleTalentByLFGRequirement(
-                lfg::LfgRoles(lease.role), snapshot->second.klass) + 1;
-            if (snapshot->second.klass == CLASS_DRUID && lease.role == lfg::LfgRoles::PLAYER_ROLE_HEALER)
-                setting.parameter3 = 5; // Session maps this to explicit Restoration.
-            else if (snapshot->second.klass == CLASS_DRUID && lease.role == lfg::LfgRoles::PLAYER_ROLE_TANK)
-                setting.parameter3 = 6; // Session maps this to explicit Guardian.
+            setting.specializationId = lease.specializationId;
+            if (!setting.specializationId)
+            {
+                setting.parameter3 = GetScheduleTalentByLFGRequirement(
+                    lfg::LfgRoles(lease.role), snapshot->second.klass) + 1;
+                if (snapshot->second.klass == CLASS_DRUID && lease.role == lfg::LfgRoles::PLAYER_ROLE_HEALER)
+                    setting.parameter3 = 5; // Session maps this to explicit Restoration.
+                else if (snapshot->second.klass == CLASS_DRUID && lease.role == lfg::LfgRoles::PLAYER_ROLE_TANK)
+                    setting.parameter3 = 6; // Session maps this to explicit Guardian.
+            }
             BotGlobleSchedule queue(BotGlobleScheduleType::BGSType_InLFGQueue, 0);
             queue.parameter1 = lease.role;
             queue.parameter2 = lease.dungeonCount;
@@ -4038,8 +4095,9 @@ void PlayerBotMgr::UpdateDynamicBots()
             BotGlobleSchedule setting(BotGlobleScheduleType::BGSType_Settting, 0);
             setting.parameter1 = lease.targetLevel;
             setting.parameter2 = lease.targetLevel;
-            setting.parameter3=4; // Existing random specialization for excluded modes only.
-            if(lease.role){
+            setting.specializationId = lease.specializationId;
+            setting.parameter3=4; // Legacy setting for leases without an exact specialization.
+            if(lease.role && !setting.specializationId){
                 setting.parameter3=FelsoriaBGRole::SelectCode(snapshot->second.klass,lease.role,0,
                     [](unsigned c,unsigned i){return sDB2Manager.GetChrSpecializationByIndex(c,i);},
                     [](unsigned n){return urand(0,n-1);});
@@ -4270,6 +4328,15 @@ void PlayerBotMgr::OnPlayerBotLogin(WorldSession* pSession, Player* pPlayer)
         uint32 const targetLevel = dynamicLevel
             ? PlayerBotSetting::CheckBotLevel(pPlayer, dynamicLevel)
             : 110;
+        uint32 specializationId = 0;
+        if (dynamicLevel)
+        {
+            std::lock_guard<std::mutex> lock(m_dynamicLock);
+            auto lease = m_dynamicLeases.find(pSession->GetAccountId());
+            if (lease != m_dynamicLeases.end() && lease->second.purpose != 4 &&
+                !lease->second.retiring && !lease->second.quarantined)
+                specializationId = lease->second.specializationId;
+        }
         uint32 selectedTalentCount = 0;
 
         for (TalentEntry const* talentInfo : sTalentStore)
@@ -4289,8 +4356,8 @@ void PlayerBotMgr::OnPlayerBotLogin(WorldSession* pSession, Player* pPlayer)
         }
         if (!IsPreservedDynamicAccount(pSession->GetAccountId()) &&
             !pBotSession->HasScheduleByType(BotGlobleScheduleType::BGSType_Settting) &&
-            (pPlayer->getLevel() != targetLevel ||
-             !pPlayer->EquipIsTidiness() ||
+            ((specializationId && specializationId != pPlayer->GetSpecializationId()) ||
+             pPlayer->getLevel() != targetLevel || !pPlayer->EquipIsTidiness() ||
              selectedTalentCount < std::min(uint32(MAX_TALENT_TIERS),
                  pPlayer->GetUInt32Value(PLAYER_FIELD_MAX_TALENT_TIERS))))
         {
@@ -4299,7 +4366,8 @@ void PlayerBotMgr::OnPlayerBotLogin(WorldSession* pSession, Player* pPlayer)
             schedule2.parameter1 = targetLevel;
             schedule2.parameter2 = targetLevel;
             schedule2.parameter3 = curTType + 1;
-            if(dynamicLevel)
+            schedule2.specializationId = specializationId;
+            if(dynamicLevel && !specializationId)
                 for(BattlegroundTypeId bgType:m_BGTypes){
                     FelsoriaBGRole::Context plan;unsigned mask=0;FelsoriaBGRole::Stage stage=FelsoriaBGRole::Planned;
                     if(!FelsoriaBGRole::Registry().Plan(pSession->GetAccountId(),uint32(bgType),plan,mask,&stage) ||

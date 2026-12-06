@@ -4,6 +4,7 @@
 #include "PvpRotationPolicy.h"
 #include "BalanceDruidRotation.h"
 #include "FelsoriaCombatPolicy.h"
+#include "HunterRotation.h"
 #include "BotAITool.h"
 #include "Battleground.h"
 #include "Player.h"

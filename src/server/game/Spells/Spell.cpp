@@ -4515,6 +4515,14 @@ void Spell::cast(bool skipCheck)
     // we must send smsg_spell_go packet before m_castItem delete in TakeCastItem()...
     SendSpellGo();
 
+    // Record a launched spell rather than a prepared cast or a delayed missile hit.
+    if (!_triggeredCastFlags && m_spellInfo->Cooldowns.StartRecoveryTime &&
+        m_spellInfo->Categories.StartRecoveryCategory && m_caster->getClass() == CLASS_MAGE)
+        if (Player* player = m_caster->ToPlayer())
+            if (player->GetSpecializationId() == SPEC_MAGE_FROST && player->GetSession() && player->GetSession()->IsBotSession())
+                if (BotGroupAI* ai = dynamic_cast<BotGroupAI*>(player->GetAI()))
+                    ai->RecordFrostGcdCast(m_spellInfo->Id, m_targets.GetUnitTargetGUID());
+
     //test fix for take some charges from aura mods
     if (m_caster->IsPlayer())
         m_caster->ToPlayer()->RemoveSpellMods(this, true);

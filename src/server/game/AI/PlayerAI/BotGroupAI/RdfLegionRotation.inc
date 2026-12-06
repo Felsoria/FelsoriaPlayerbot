@@ -2,6 +2,7 @@
 #include "RdfRotationPolicy.h"
 #include "../BalanceDruidRotation.h"
 #include "../FelsoriaCombatPolicy.h"
+#include "../HunterRotation.h"
 #include "SpellAuras.h"
 #include "SpellTargetInfo.h"
 #include <cstring>
@@ -13,6 +14,11 @@ bool BotGroupAI::UseRdfLegionRotation() const
     return me->GetGroup() && me->GetGroup()->isLFGGroup() &&
         RdfRotationPolicy::supported(me->GetSpecializationId()) &&
         sConfigMgr->GetIntDefault("PlayerBot.RDF.LegionRotations", 1) != 0;
+}
+
+void BotGroupAI::RecordFrostGcdCast(uint32 spellId, ObjectGuid const& target)
+{
+    m_RdfFrostGcdCast = {spellId, target, getMSTime()};
 }
 
 bool BotGroupAI::ProcessRdfLegionRotation(Unit* enemy, bool partyCombat)
@@ -41,7 +47,15 @@ bool BotGroupAI::ProcessRdfLegionRotation(Unit* enemy, bool partyCombat)
     }
     // Learned class spells only; no old NPC IDs, learning, or forced casts.
     if (m_RdfRotSpec!=spec || RdfRotationPolicy::elapsed(now,m_RdfRotCatalogTime,30000)) {
-        if(m_RdfRotSpec!=spec){m_RdfRotRetry.Clear();m_RdfDefensiveGate.Clear();m_RdfGroupGate.Clear();m_RdfRotLastSpell=0;m_RdfRotUnavailable.clear();}
+        if (m_RdfRotSpec != spec)
+        {
+            m_RdfRotRetry.Clear();
+            m_RdfDefensiveGate.Clear();
+            m_RdfGroupGate.Clear();
+            m_RdfRotLastSpell = 0;
+            m_RdfRotUnavailable.clear();
+            m_RdfFrostGcdCast = {};
+        }
         m_RdfRotSpec=spec; m_RdfRotCatalogTime=now; m_RdfRotCatalog.clear();m_RdfRotCandidates.clear();
         unsigned family=0;
         switch(me->getClass()) {
@@ -162,6 +176,8 @@ bool BotGroupAI::ProcessRdfLegionRotation(Unit* enemy, bool partyCombat)
     unsigned cp=me->GetComboPoints();
     m_RdfRepositionRequested=false;
     bool combat=partyCombat||me->isInCombat(),emergency=RdfRotationPolicy::groupEmergency(injured,critical);
+    if (!combat)
+        m_RdfFrostGcdCast = {};
     if(combat && m_RdfFormationMoving){m_Movement->ClearMovement();m_RdfFormationMoving=false;}
     // FELSORIA_GUARDIAN_PACK_V1: do not restrict recovery to the selected mob.
     unsigned guardianNearby=0,guardianLostNearby=0;
@@ -481,7 +497,8 @@ bool BotGroupAI::ProcessRdfLegionRotation(Unit* enemy, bool partyCombat)
     case 253:
         if((boss) && C("Aspect of the Wild",me))return true;
         if((true) && C("Bestial Wrath",me))return true;
-        if((adds>=3 && !A(me,118455)) && C("Multi-Shot",enemy))return true;
+        if (adds >= 3 && HunterRotation::NeedsBeastCleave(me, enemy, HunterRotation::EngagedPveTargets(me, enemy)) &&
+            C("Multi-Shot", enemy)) return true;
         if((true) && C("Kill Command",enemy))return true;
         if((true) && C("Dire Frenzy",enemy))return true;
         if((true) && C("Dire Beast",enemy))return true;
@@ -491,8 +508,8 @@ bool BotGroupAI::ProcessRdfLegionRotation(Unit* enemy, bool partyCombat)
     case 254:
         if((boss) && C("Trueshot",me))return true;
         if((true) && C("Windburst",enemy))return true;
-        if((A(enemy,185365)) && C("Marked Shot",enemy))return true;
-        if((A(enemy,187131)) && C("Aimed Shot",enemy))return true;
+        if (enemy->HasAura(185365, me->GetGUID()) && C("Marked Shot", enemy)) return true;
+        if (enemy->HasAura(187131, me->GetGUID()) && C("Aimed Shot", enemy)) return true;
         if((adds>=3) && C("Multi-Shot",enemy))return true;
         if((P(POWER_FOCUS)>85) && C("Aimed Shot",enemy))return true;
         if((true) && C("Arcane Shot",enemy))return true;
@@ -501,7 +518,7 @@ bool BotGroupAI::ProcessRdfLegionRotation(Unit* enemy, bool partyCombat)
         if((boss) && C("Aspect of the Eagle",me))return true;
         if((missing("Lacerate",enemy,3000)) && C("Lacerate",enemy))return true;
         if((stacks(me,190931)>=5) && C("Fury of the Eagle",enemy))return true;
-        if((true) && C("Mongoose Bite",enemy))return true;
+        if (HunterRotation::ShouldSpendMongooseBite(me) && C("Mongoose Bite", enemy)) return true;
         if((true) && C("Explosive Trap",enemy))return true;
         if((true) && C("Flanking Strike",enemy))return true;
         if((adds>=3) && C("Carve",enemy))return true;
@@ -630,24 +647,71 @@ bool BotGroupAI::ProcessRdfLegionRotation(Unit* enemy, bool partyCombat)
         if((true) && C("Fireball",enemy))return true;
         break;
     case 64:
+    {
+        constexpr uint32 BrainFreeze = 190446;
+        constexpr uint32 FingersOfFrost = 44544;
+        constexpr uint32 WintersChill = 228358;
+        constexpr uint32 Icicles = 205473;
+        constexpr uint32 FrostComboWindow = 3000;
+        SpellInfo const* previous = nullptr;
+        if (m_RdfFrostGcdCast.target == enemy->GetGUID() &&
+            !RdfRotationPolicy::elapsed(now, m_RdfFrostGcdCast.launchedAt, FrostComboWindow))
+            previous = sSpellMgr->GetSpellInfo(m_RdfFrostGcdCast.spellId);
+
+        auto previousIs = [previous](char const* name)
+        {
+            return previous && previous->SpellName && std::strcmp(previous->SpellName, name) == 0;
+        };
+        bool const brainFreeze = A(me, BrainFreeze);
+        bool const fingersOfFrost = A(me, FingersOfFrost);
+        bool const wintersChill = enemy->HasAura(WintersChill, me->GetGUID());
+
+        // Ice Lance can follow the Flurry projectiles before Winter's Chill appears on the target.
+        if (previousIs("Flurry") && !fingersOfFrost && C("Ice Lance", enemy))
+            return true;
+        if (brainFreeze && (previousIs("Frostbolt") || previousIs("Ebonbolt") || previousIs("Glacial Spike")) &&
+            C("Flurry", enemy))
+            return true;
         if((boss) && C("Icy Veins",me))return true;
         if((true) && C("Frozen Orb",enemy))return true;
-        if((A(me,190446)) && C("Flurry",enemy))return true;
-        if((A(me,44544) || A(enemy,228358)) && C("Ice Lance",enemy))return true;
+        if ((fingersOfFrost || wintersChill) && C("Ice Lance", enemy)) return true;
         if((adds>=3) && C("Blizzard",enemy))return true;
-        if((true) && C("Frostbolt",enemy))return true;
+        if (!brainFreeze && C("Ebonbolt", enemy)) return true;
+        if (stacks(me, Icicles) >= 5 && C("Glacial Spike", enemy)) return true;
+        if (C("Frostbolt", enemy)) return true;
+        if (brainFreeze && C("Flurry", enemy)) return true;
         break;
+    }
     case 265:
+    {
         if((missing("Agony",enemy,4500)) && C("Agony",enemy))return true;
         if((missing("Corruption",enemy,4000)) && C("Corruption",enemy))return true;
         if((missing("Siphon Life",enemy,3000)) && C("Siphon Life",enemy))return true;
         if((boss) && C("Summon Doomguard",enemy))return true;
         if((adds>=3 && missing("Seed of Corruption",enemy,0)) && C("Seed of Corruption",enemy))return true;
+        constexpr uint32 UnstableAfflictionAuras[] = {233490, 233496, 233497, 233498, 233499};
+        constexpr uint32 SoulHarvest = 196098;
+        uint32 activeAfflictions = 0;
+        uint32 longestAffliction = 0;
+        for (uint32 auraId : UnstableAfflictionAuras)
+            if (Aura const* aura = enemy->GetAura(auraId, me->GetGUID()))
+                if (aura->GetDuration() > 0)
+                {
+                    ++activeAfflictions;
+                    longestAffliction = std::max(longestAffliction, uint32(aura->GetDuration()));
+                }
+
+        SpellInfo const* unstableAffliction = sSpellMgr->GetSpellInfo(ID("Unstable Affliction"));
+        uint32 const castTime = unstableAffliction ? unstableAffliction->CalcCastTime(me) : 0;
+        if ((activeAfflictions >= 2 || (activeAfflictions == 1 && adds >= 2)) &&
+            longestAffliction > castTime && !A(me, SoulHarvest) && C("Soul Harvest", me))
+            return true;
         if((P(POWER_SOUL_SHARDS)>=80) && C("Unstable Affliction",enemy))return true;
-        if((!A(enemy,233490) && P(POWER_SOUL_SHARDS)>=40) && C("Unstable Affliction",enemy))return true;
+        if (longestAffliction <= castTime && P(POWER_SOUL_SHARDS) >= 40 && C("Unstable Affliction", enemy)) return true;
         if((true) && C("Drain Soul",enemy))return true;
         if(C("Drain Life",enemy))return true;
         break;
+    }
     case 266:
         if((missing("Doom",enemy,12000)) && C("Doom",enemy))return true;
         if((m_RdfRotLastSpell==ID("Call Dreadstalkers") || m_RdfRotLastSpell==ID("Hand of Gul'dan")) && C("Demonic Empowerment",me))return true;
