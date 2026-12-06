@@ -195,6 +195,7 @@ protected:
 	void ProcessBearCombat(Unit* pTarget);
 	void ProcessCatCombat(Unit* pTarget);
 	void ProcessBalanceCombat(Unit* pTarget);
+    bool ProcessFeralWorldCombat(Unit* target);
 	void ProcessCombatRevive();
 
 	bool CanMeleeHealthMe();
@@ -217,6 +218,7 @@ public:
 private:
 	uint32 m_BotTalentType;
     FelsoriaCombatPolicy::RetryBook m_BalanceRetry;
+    FelsoriaCombatPolicy::RetryBook m_FeralRetry;
 };
 
 class FieldHunterAI : public BotFieldAI, public BotHunterSpells
@@ -321,6 +323,7 @@ protected:
 	bool ProcessFrostFlee();
 	void ProcessArcaneRangeSpell(Unit* pTarget);
 	void ProcessFireRangeSpell(Unit* pTarget);
+    bool ProcessFireWorldCombat(Unit* target);
 	void ProcessFrostRangeSpell(Unit* pTarget);
 	void ProcessArcaneMeleeSpell(Unit* pTarget);
 	void ProcessFireMeleeSpell(Unit* pTarget);
@@ -336,6 +339,7 @@ protected:
 private:
 	uint32 m_BotTalentType;
 	std::set<uint32> m_JewelEntrys;
+    FelsoriaCombatPolicy::RetryBook m_FireRetry;
 };
 
 class FieldWarlockAI : public BotFieldAI, public BotWarlockSpells

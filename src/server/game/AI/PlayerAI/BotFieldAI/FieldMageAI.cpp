@@ -1,6 +1,7 @@
 
 #include "BotFieldClassAI.h"
 #include "BotBGAIMovement.h"
+#include "FieldLegionRotation.h"
 
 void FieldMageAI::UpdateTalentType()
 {
@@ -10,6 +11,7 @@ void FieldMageAI::UpdateTalentType()
 void FieldMageAI::ResetBotAI()
 {
 	BotFieldAI::ResetBotAI();
+    m_FireRetry.Clear();
 	UpdateTalentType();
 	InitializeSpells(me);
 
@@ -309,6 +311,8 @@ bool FieldMageAI::ProcessFrostFlee()
 
 void FieldMageAI::ProcessMeleeSpell(Unit* pTarget)
 {
+    if (ProcessFireWorldCombat(pTarget))
+        return;
 	switch (GetMageTalentType())
 	{
 	case 0:
@@ -325,6 +329,8 @@ void FieldMageAI::ProcessMeleeSpell(Unit* pTarget)
 
 void FieldMageAI::ProcessRangeSpell(Unit* pTarget)
 {
+    if (ProcessFireWorldCombat(pTarget))
+        return;
 	if (!me->IsInCombat())
 	{
 		//if (!me->HasAura(MageIDLE_ArcaneMagic) && TryCastSpell(MageIDLE_ArcaneMagic, me) == SpellCastResult::SPELL_CAST_OK)
@@ -400,6 +406,46 @@ void FieldMageAI::ProcessArcaneRangeSpell(Unit* pTarget)
 		return;
 	if (TryCastSpell(MageArcane_Bullet, pTarget) == SpellCastResult::SPELL_CAST_OK)
 		return;
+}
+
+bool FieldMageAI::ProcessFireWorldCombat(Unit* target)
+{
+    constexpr uint32 Fire = 63;
+    constexpr uint32 Fireball = 133;
+    constexpr uint32 Combustion = 190319;
+    constexpr uint32 HeatingUp = 48107;
+    constexpr uint32 HotStreak = 48108;
+    constexpr uint32 FireBlast = 108853;
+    constexpr uint32 Pyroblast = 11366;
+    constexpr uint32 Flamestrike = 2120;
+    constexpr uint32 PhoenixFlames = 194466;
+    constexpr uint32 Scorch = 2948;
+
+    if (!FieldLegionRotation::Applies(me, target, Fire, Fireball))
+        return false;
+    if (!FieldLegionRotation::CanFight(me, target) || BotUtility::TryCombatInterrupt(me, target, m_Movement))
+        return true;
+
+    auto cast = [&](uint32 spell, Unit* unit) {
+        return FieldLegionRotation::Cast(me, unit, spell, m_Movement, m_FireRetry);
+    };
+    auto const pack = BalanceDruidRotation::PvePack(me, target);
+    bool const hotStreak = me->HasAura(HotStreak);
+    bool const heatingUp = me->HasAura(HeatingUp);
+    bool const combustion = me->HasAura(Combustion);
+    Creature const* creature = target->ToCreature();
+    bool const durable = creature->isWorldBoss() || creature->IsDungeonBoss() || creature->isElite();
+    if (!combustion && durable && target->GetHealthPct() >= 55.0f && (heatingUp || hotStreak) && cast(Combustion, me))
+        return true;
+    if (hotStreak && ((pack.SafeSplash && pack.Targets >= 3 && cast(Flamestrike, target)) || cast(Pyroblast, target)))
+        return true;
+    if (heatingUp && cast(FireBlast, target))
+        return true;
+    if ((heatingUp || combustion || pack.Targets >= 3) && pack.SafeSplash && cast(PhoenixFlames, target))
+        return true;
+    if (!cast(Fireball, target))
+        cast(Scorch, target);
+    return true;
 }
 
 void FieldMageAI::ProcessFireRangeSpell(Unit* pTarget)
