@@ -1622,6 +1622,7 @@ me->SetPower(POWER_MANA, (me->GetMaxPower(POWER_MANA)));
 
 void BotGroupAI::ResetBotAI()
 {
+    m_PartyFollowTick = 0;
 	PlayerBotSetting::ClearUnknowMount(me);
 	m_Movement->ClearMovement();
 	m_Flying.RandomFlyMount();
@@ -2108,14 +2109,53 @@ void BotGroupAI::ProcessFollowToMaster()
 		m_Movement->ClearMovement();
 		return;
 	}
-    // Outdoor party formation: stable rear slots, rather than the owner's GPS.
-    if (me->GetMap() && !me->GetMap()->IsDungeon() && !me->InBattleground() && !m_MasterPlayer->IsPlayerBot())
+    bool const outdoorHuman = me->GetMap() && !me->GetMap()->IsDungeon() &&
+        !me->InBattleground() && !m_MasterPlayer->IsPlayerBot();
+    auto outdoorSlot = [&]() {
+        uint32 const slot = me->GetGUID().GetCounter() % 5;
+        float const angle = 2.35f + float(slot) * 0.4f;
+        float const distance = 2.5f + float(slot % 2) * 0.5f;
+        Position goal;
+        m_MasterPlayer->GetFirstCollisionPosition(goal, distance, angle);
+        return goal;
+    };
+
+    if (UsesGroundPartyPathing() && !m_MasterPlayer->GetTransport() &&
+        !m_MasterPlayer->GetVehicleBase() && !m_MasterPlayer->IsInWater())
     {
-        uint32 slot = me->GetGUID().GetCounter() % 5;
-        float angle = 2.35f + float(slot) * 0.4f;
-        float distance = 2.5f + float(slot % 2) * 0.5f;
-        Position follow;
-        m_MasterPlayer->GetFirstCollisionPosition(follow, distance, angle);
+        if (IsNotMovement() || me->HasUnitState(UNIT_STATE_CASTING) || me->IsBeingTeleported() ||
+            me->IsChangeMap() || !m_MasterPlayer->IsInWorld() || m_MasterPlayer->IsBeingTeleported() ||
+            m_MasterPlayer->IsChangeMap() || me->GetMap() != m_MasterPlayer->GetMap() ||
+            !me->InSamePhase(m_MasterPlayer))
+            return;
+
+        uint32 const now = getMSTime();
+        if (m_PartyFollowTick && !RdfRotationPolicy::elapsed(now, m_PartyFollowTick, 350))
+            return;
+        m_PartyFollowTick = now;
+
+        if (outdoorHuman)
+        {
+            if (TryPartyFollowPath(outdoorSlot(), 1.25f))
+                return;
+        }
+        else if (!UseRdfLegionRotation() || !me->GetMap()->IsDungeon())
+        {
+            Position const goal = BotUtility::GetPositionFromGroup(m_MasterPlayer, me->GetGUID(), me->GetGroup());
+            if (TryPartyFollowPath(goal, 1.5f))
+                return;
+        }
+
+        if (TryPartyFollowPath(m_MasterPlayer->GetPosition(), 2.0f))
+            return;
+        if (m_RdfTraceTick == 10000)
+            TC_LOG_INFO(LOG_FILTER_LFG, "PARTY_FOLLOW_PATH_BLOCKED account=%u map=%u", me->GetSession()->GetAccountId(), me->GetMapId());
+        return;
+    }
+    // Outdoor party formation: stable rear slots, rather than the owner's GPS.
+    if (outdoorHuman)
+    {
+        Position const follow = outdoorSlot();
         if (me->GetDistance(follow) > 1.25f)
             m_Movement->MovementTo(follow.GetPositionX(), follow.GetPositionY(), follow.GetPositionZ(), 0);
         else
@@ -2621,6 +2661,7 @@ void BotGroupAI::ResetDungeonMovementAfterTeleport()
     m_RdfAvoidMoving=false;m_RdfAvoidScan=0;m_RdfFormationMoving=false;
     m_RdfFormationTick=0;m_RdfFormationProgressTime=0;m_RdfFormationRecoveryAttempt=0;
     m_RdfPositionTick=0;m_RdfPositionAttempt=0;m_RdfRepositionRequested=false;
+    m_PartyFollowTick=0;m_RdfCombatDetourMoving=false;m_RdfCombatDetourSteps=0;
     m_RdfPathProgressTime=0;m_RdfPathProgressPosition=me->GetPosition();
     m_VaultBridgeLink=-1;m_VaultBridgeStage=-1;m_VaultBridgeIssued=false;
     m_VaultBridgeFallbackLink=-1;m_VaultBridgeFallbackStart=0;
@@ -2894,7 +2935,10 @@ void BotGroupAI::ProcessHealth(bool canMove)
 	}
 	else if (canMove && !IsNotMovement())
 	{
-		m_Movement->MovementTo(healthPlayer->GetGUID());
+        if (UsesGroundPartyPathing() && me->GetGroup()->IsMember(healthPlayer->GetGUID()))
+            ProcessRdfCombatPosition(healthPlayer, 0.0f, BOTAI_RANGESPELL_DISTANCE - 3.0f);
+        else
+            m_Movement->MovementTo(healthPlayer->GetGUID());
 		return;
 	}
 	if (canMove && !SuppressDungeonTankFlee() && NeedFlee())
@@ -3001,8 +3045,15 @@ void BotGroupAI::ProcessCombat(Unit* pTarget)
 			}
 		}
 	}
-	else if (!IsNotMovement())
-		m_Movement->MovementToTarget();
+    else if (!IsNotMovement())
+    {
+        if (UsesGroundPartyPathing() && !me->HasUnitState(UNIT_STATE_CASTING) &&
+            pTarget->ToCreature() && !pTarget->GetCharmerOrOwnerPlayerOrPlayerItself() &&
+            pTarget->isInCombat() && me->IsValidAttackTarget(pTarget))
+            ProcessRdfCombatPosition(pTarget, 0.0f, BOTAI_RANGESPELL_DISTANCE);
+        else
+            m_Movement->MovementToTarget();
+    }
 }
 
 void BotGroupAI::ProcessHalt(Unit* pTarget)
@@ -3066,6 +3117,13 @@ bool BotGroupAI::ProcessTank(Unit* pTarget)
 		return false;
 	if (m_TankTargets.UpdateTankTarget(m_Movement))
 		return true;
+    if (UsesGroundPartyPathing() && !me->HasUnitState(UNIT_STATE_CASTING) &&
+        pUnit->ToCreature() && !pUnit->GetCharmerOrOwnerPlayerOrPlayerItself() &&
+        pUnit->isInCombat() && me->IsValidAttackTarget(pUnit) && !me->IsWithinLOSInMap(pUnit))
+    {
+        ProcessRdfCombatPosition(pUnit, 0.0f, 4.0f);
+        return true;
+    }
 	float distance = me->GetDistance(pUnit->GetPosition());
 	if (distance <= 5.0f)
 	{

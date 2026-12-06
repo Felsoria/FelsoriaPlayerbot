@@ -403,7 +403,8 @@ bool BotGroupAI::ProcessRdfLegionRotation(Unit* enemy, bool partyCombat)
         if(pull && C(pull,enemy)){m_RdfTankPullTime=now;return true;}
     }
     // Ranged/healing spells position inside C(), with their own native range.
-    if(melee && !me->IsWithinMeleeRange(enemy)) {
+    if(melee && (!me->IsWithinMeleeRange(enemy) ||
+        (UsesGroundPartyPathing() && !me->IsWithinLOSInMap(enemy)))) {
         ProcessRdfCombatPosition(enemy,0.0f,4.0f);
         waitReason("melee_approach");return true;
     }
@@ -910,7 +911,10 @@ bool BotGroupAI::ProcessRdfFormation()
             dy=me->GetPositionY()-candidate.GetPositionY();
             float d2=dx*dx+dy*dy;
             bool sameFloor=std::fabs(me->GetPositionZ()-candidate.GetPositionZ())<=1.5f;
-            if(sameFloor && (d2<=1.0f || (!m_RdfFormationMoving && d2<3.24f))) {
+            float const stopRadius = m_RdfFormationMoving ? 1.0f : 1.8f;
+            bool const reached = UsesGroundPartyPathing() ? ReachedPartyPosition(candidate, stopRadius, path) :
+                sameFloor && (d2 <= 1.0f || (!m_RdfFormationMoving && d2 < 3.24f));
+            if(reached) {
                 if(m_RdfFormationMoving)m_Movement->ClearMovement();
                 m_RdfFormationMoving=false;resetProgress();return true;
             }

@@ -175,6 +175,10 @@ protected:
 
     bool ProcessRdfAvoidance();
     bool ProcessRdfCombatPosition(Unit* target,float minRange,float maxRange);
+    bool UsesGroundPartyPathing() const;
+    bool ReachedPartyPosition(Position const& goal, float radius, PathGenerator const& path) const;
+    bool TryPartyFollowPath(Position const& goal, float radius);
+    uint32 m_PartyFollowTick = 0;
     // FELSORIA_DUNGEON_COMBAT_V1: execute the path that was actually validated.
     bool LaunchRdfValidatedPath(PathGenerator const& path);
     // FELSORIA_FORMATION_RECOVERY_V1: track displacement independently of spline retries.
