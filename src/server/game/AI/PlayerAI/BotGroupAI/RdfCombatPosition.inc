@@ -1,3 +1,81 @@
+namespace
+{
+float PartyPathLength(Position const& start, PathGenerator const& path)
+{
+    using namespace FelsoriaMechanics;
+    Vec previous{start.GetPositionX(), start.GetPositionY(), start.GetPositionZ()};
+    float length = 0.0f;
+    for (auto const& point : path.GetPath())
+    {
+        Vec const next{point.x, point.y, point.z};
+        length += distance(previous, next);
+        previous = next;
+    }
+    return length;
+}
+}
+
+bool BotGroupAI::UsesGroundPartyPathing() const
+{
+    Map const* map = me->GetMap();
+    return me->GetGroup() && map && !map->IsScenario() && !map->IsBattlegroundOrArena() &&
+        !me->IsFlying() && !me->IsInWater() && !me->GetTransport() && !me->GetVehicleBase() &&
+        !me->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR);
+}
+
+bool BotGroupAI::ReachedPartyPosition(Position const& goal, float radius, PathGenerator const& path) const
+{
+    if (path.GetPathType() != PATHFIND_NORMAL || path.GetPath().size() < 2 ||
+        me->GetPosition().GetExactDist(&goal) > radius)
+        return false;
+
+    auto const& end = path.GetPath().back();
+    float const gap = goal.GetExactDist(end.x, end.y, end.z);
+    if (gap > 0.75f || PartyPathLength(me->GetPosition(), path) + gap > radius + 0.25f)
+        return false;
+
+    return me->GetMap()->isInLineOfSight(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ() + 0.75f,
+        goal.GetPositionX(), goal.GetPositionY(), goal.GetPositionZ() + 0.75f, me->GetPhases());
+}
+
+bool BotGroupAI::TryPartyFollowPath(Position const& goal, float radius)
+{
+    PathGenerator path(me);
+    if (!path.CalculatePath(goal.GetPositionX(), goal.GetPositionY(), goal.GetPositionZ(), false, false, false) ||
+        path.GetPath().size() < 2)
+        return false;
+
+    auto const& end = path.GetPath().back();
+    if (path.GetPathType() == PATHFIND_NORMAL)
+    {
+        if (ReachedPartyPosition(goal, radius, path))
+        {
+            m_Movement->ClearMovement();
+            return true;
+        }
+
+        float const dx = end.x - goal.GetPositionX(), dy = end.y - goal.GetPositionY();
+        return dx * dx + dy * dy <= 2.25f && std::fabs(end.z - goal.GetPositionZ()) <= 2.0f &&
+            LaunchRdfValidatedPath(path);
+    }
+
+    // Repath to the end of a useful partial walk. SHORT can contain a shortcut
+    // through geometry and must never be treated as a navigable partial walk.
+    if (path.GetPathType() != PATHFIND_INCOMPLETE ||
+        me->GetPosition().GetExactDist(end.x, end.y, end.z) < 2.0f ||
+        goal.GetExactDist(end.x, end.y, end.z) + 1.0f >= me->GetPosition().GetExactDist(&goal))
+        return false;
+
+    Position const step{end.x, end.y, end.z};
+    PathGenerator segment(me);
+    if (!segment.CalculatePath(step.GetPositionX(), step.GetPositionY(), step.GetPositionZ(), false, false, false) ||
+        segment.GetPathType() != PATHFIND_NORMAL || segment.GetPath().size() < 2)
+        return false;
+    auto const& segmentEnd = segment.GetPath().back();
+    return step.GetExactDist(segmentEnd.x, segmentEnd.y, segmentEnd.z) <= 0.75f &&
+        LaunchRdfValidatedPath(segment);
+}
+
 // FELSORIA_DUNGEON_COMBAT_V1: no second pathfinder or floor projection.
 bool BotGroupAI::LaunchRdfValidatedPath(PathGenerator const& path)
 {
@@ -5,11 +83,14 @@ bool BotGroupAI::LaunchRdfValidatedPath(PathGenerator const& path)
     auto const& points=path.GetPath();
     if(points.size()<2 || !(path.GetPathType()&PATHFIND_NORMAL) ||
        (path.GetPathType()&(PATHFIND_NOPATH|PATHFIND_NOT_USING_PATH|PATHFIND_INCOMPLETE|PATHFIND_SHORTCUT|PATHFIND_SHORT)))return false;
+    auto const& end=points.back();
+    if (UsesGroundPartyPathing() && me->GetPosition().GetExactDist(end.x, end.y, end.z) < 0.25f &&
+        PartyPathLength(me->GetPosition(), path) < 0.25f)
+        return false;
     std::vector<FelsoriaMechanics::Vec> route;
     route.push_back({me->GetPositionX(),me->GetPositionY(),me->GetPositionZ()});
     for(auto const& p:points)route.push_back({p.x,p.y,p.z});
     if(!AllowsDungeonRoute(route))return false;
-    auto const& end=points.back();
     uint32 now=getMSTime();
     if(me->movespline && !me->movespline->Finalized()) {
         auto old=me->movespline->FinalDestination();
@@ -42,8 +123,10 @@ bool BotGroupAI::ProcessRdfCombatPosition(Unit* target,float minRange,float maxR
     if(m_MechanicOwned || ShouldBlockBossPull(target))return true;
     if(!target || !target->IsInWorld() || target->GetMap()!=me->GetMap() ||
        me->IsBeingTeleported() || me->IsChangeMap() || IsNotMovement())return false;
+    bool const targetVisible = me->IsWithinLOSInMap(target);
+    bool const cornerRoute = UsesGroundPartyPathing() && !targetVisible;
     bool closeCombat=(IsTankBotAI() || IsMeleeBotAI()) && target->IsHostileTo(me);
-    if(closeCombat && me->IsWithinMeleeRange(target) && me->IsWithinLOSInMap(target)){
+    if(closeCombat && me->IsWithinMeleeRange(target) && targetVisible){
         m_RdfCombatDetourMoving=false;m_RdfCombatDetourSteps=0;return true;
     }
     float current=me->GetDistance(target);
@@ -67,7 +150,7 @@ bool BotGroupAI::ProcessRdfCombatPosition(Unit* target,float minRange,float maxR
         if(keep && !RdfRotationPolicy::elapsed(getMSTime(),m_RdfPathProgressTime,4000))return true;
         m_RdfCombatDetourMoving=false;
     }
-    if(!closeCombat && current>=minRange && current<=maxRange && me->IsWithinLOSInMap(target)){
+    if(!closeCombat && current>=minRange && current<=maxRange && targetVisible){
         m_RdfCombatDetourMoving=false;m_RdfCombatDetourSteps=0;return true;
     }
     if(closeCombat){minRange=0;maxRange=4.0f;}
@@ -83,7 +166,8 @@ bool BotGroupAI::ProcessRdfCombatPosition(Unit* target,float minRange,float maxR
         float dx=dest.GetPositionX()-target->GetPositionX(),dy=dest.GetPositionY()-target->GetPositionY();
         float distance=std::sqrt(dx*dx+dy*dy);
         if((!detour && (distance<minRange || distance>maxRange)) || std::fabs(dest.GetPositionZ()-target->GetPositionZ())>4.5f)return false;
-        if(!me->GetMap()->isInLineOfSight(dest.GetPositionX(),dest.GetPositionY(),dest.GetPositionZ()+0.75f,
+        bool const needsSight = !detour || !cornerRoute;
+        if(needsSight && !me->GetMap()->isInLineOfSight(dest.GetPositionX(),dest.GetPositionY(),dest.GetPositionZ()+0.75f,
            target->GetPositionX(),target->GetPositionY(),target->GetPositionZ()+0.75f,me->GetPhases()))return false;
         PathGenerator path(me);
         if(!path.CalculatePath(dest.GetPositionX(),dest.GetPositionY(),dest.GetPositionZ(),false,false,false) || path.GetPathType()!=PATHFIND_NORMAL)return false;
@@ -93,16 +177,13 @@ bool BotGroupAI::ProcessRdfCombatPosition(Unit* target,float minRange,float maxR
         float tx=end.x-target->GetPositionX(),ty=end.y-target->GetPositionY();
         float actualRange=std::sqrt(tx*tx+ty*ty);
         if(!detour && (actualRange<minRange || actualRange>maxRange))return false;
-        if(!me->GetMap()->isInLineOfSight(end.x,end.y,end.z+0.75f,
+        if(needsSight && !me->GetMap()->isInLineOfSight(end.x,end.y,end.z+0.75f,
            target->GetPositionX(),target->GetPositionY(),target->GetPositionZ()+0.75f,me->GetPhases()))return false;
-        float length=0;
-        FelsoriaMechanics::Vec previous{me->GetPositionX(),me->GetPositionY(),me->GetPositionZ()};
-        for(auto const& p:points){
-            FelsoriaMechanics::Vec next{p.x,p.y,p.z};
-            length+=FelsoriaMechanics::distance(previous,next);previous=next;
-        }
-        float direct=FelsoriaMechanics::distance({me->GetPositionX(),me->GetPositionY(),me->GetPositionZ()},{end.x,end.y,end.z});
-        if(length>std::min(55.0f,direct*1.75f+4.0f))return false;
+        float const direct = me->GetPosition().GetExactDist(end.x, end.y, end.z);
+        // A wall makes the straight-line distance a poor budget for a walk.
+        float const limit = cornerRoute ? (detour ? 18.0f : 55.0f) : std::min(55.0f, direct * 1.75f + 4.0f);
+        if (PartyPathLength(me->GetPosition(), path) > limit)
+            return false;
         // Expanded approaches must not body-pull a new pack.
         for(Creature* creature:idleCreatures){
             if(!creature || !creature->IsInWorld() || !creature->isAlive() ||

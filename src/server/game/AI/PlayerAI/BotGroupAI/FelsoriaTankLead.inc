@@ -78,7 +78,9 @@ bool BotGroupAI::ProcessTankLeadFormation()
         float ex=end.x-dest.GetPositionX(),ey=end.y-dest.GetPositionY();
         if(ex*ex+ey*ey>0.25f || std::fabs(end.z-dest.GetPositionZ())>1.5f)continue;
         float dx=me->GetPositionX()-end.x,dy=me->GetPositionY()-end.y,dz=me->GetPositionZ()-end.z;
-        if(dx*dx+dy*dy+dz*dz<=1.0f){
+        bool const reached = UsesGroundPartyPathing() ? ReachedPartyPosition(dest, 1.0f, path) :
+            dx*dx+dy*dy+dz*dz<=1.0f;
+        if(reached){
             if(m_RdfFormationMoving){m_Movement->ClearMovement();me->StopMoving();m_RdfFormationMoving=false;}
             m_TankLeadHandled=true;return true;
         }
