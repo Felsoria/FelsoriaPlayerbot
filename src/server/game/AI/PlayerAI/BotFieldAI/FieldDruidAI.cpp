@@ -1,6 +1,7 @@
 
 #include "BotFieldClassAI.h"
 #include "BotBGAIMovement.h"
+#include "FieldLegionRotation.h"
 
 void FieldDruidAI::UpdateTalentType()
 {
@@ -11,6 +12,7 @@ void FieldDruidAI::ResetBotAI()
 {
 	UpdateTalentType();
 	BotFieldAI::ResetBotAI();
+    m_FeralRetry.Clear();
 	InitializeSpells(me);
 	m_WishStore.ClearWishs();
 	m_WishStore.RegisterWish(DruidIDLE_AOEFerityWish);
@@ -245,6 +247,8 @@ void FieldDruidAI::ProcessHealthSpell(Unit* pTarget)
 
 void FieldDruidAI::ProcessMeleeSpell(Unit* pTarget)
 {
+    if (ProcessFeralWorldCombat(pTarget))
+        return;
     if (me->GetSpecializationId() == BalanceDruidRotation::Specialization && !CanMeleeHealthMe())
     {
         ProcessBalanceCombat(pTarget);
@@ -270,6 +274,67 @@ void FieldDruidAI::ProcessMeleeSpell(Unit* pTarget)
 			return;
 		}
 	}
+}
+
+bool FieldDruidAI::ProcessFeralWorldCombat(Unit* target)
+{
+    constexpr uint32 Feral = 103;
+    constexpr uint32 CatForm = 768;
+    constexpr uint32 Shred = 5221;
+    constexpr uint32 Rake = 1822;
+    constexpr uint32 RakeBleed = 155722;
+    constexpr uint32 Rip = 1079;
+    constexpr uint32 FerociousBite = 22568;
+    constexpr uint32 TigersFury = 5217;
+    constexpr uint32 AshamanesFrenzy = 210722;
+    constexpr uint32 PredatorySwiftness = 69369;
+    constexpr uint32 Regrowth = 8936;
+    constexpr uint32 Sabertooth = 202031;
+    constexpr uint32 RipRefreshPassive = 231056;
+    constexpr uint32 BrutalSlash = 202028;
+    constexpr uint32 Swipe = 106785;
+    constexpr uint32 SurvivalInstincts = 61336;
+    constexpr uint32 Barkskin = 22812;
+
+    if (!FieldLegionRotation::Applies(me, target, Feral, Shred))
+        return false;
+    if (!FieldLegionRotation::CanFight(me, target) || BotUtility::TryCombatInterrupt(me, target, m_Movement))
+        return true;
+
+    auto cast = [&](uint32 spell, Unit* unit, uint32 repeatDelay = 0) {
+        return FieldLegionRotation::Cast(me, unit, spell, m_Movement, m_FeralRetry, repeatDelay);
+    };
+    float const health = me->GetHealthPct();
+    if (health < 45.0f && me->HasAura(PredatorySwiftness) && cast(Regrowth, me))
+        return true;
+    if (health < 30.0f && !me->HasAura(Barkskin) && !me->HasAura(SurvivalInstincts) &&
+        (cast(SurvivalInstincts, me) || cast(Barkskin, me)))
+        return true;
+    if (!me->HasAura(CatForm) && cast(CatForm, me))
+        return true;
+
+    int32 const energy = me->GetPower(POWER_ENERGY);
+    unsigned const comboPoints = me->GetComboPoints();
+    if (me->GetMaxPower(POWER_ENERGY) - energy >= 60 && cast(TigersFury, me))
+        return true;
+    if (comboPoints >= 5)
+    {
+        bool const biteRefreshesRip = me->HasAura(RipRefreshPassive) &&
+            (target->GetHealthPct() < 25.0f || me->HasAura(Sabertooth)) && target->HasAura(Rip, me->GetGUID());
+        if (!biteRefreshesRip && BalanceDruidRotation::NeedsDot(me, target, Rip, Rip) && cast(Rip, target, 3500))
+            return true;
+        if (cast(FerociousBite, target))
+            return true;
+    }
+    if (BalanceDruidRotation::NeedsDot(me, target, RakeBleed, Rake) && cast(Rake, target, 3500))
+        return true;
+    if (comboPoints <= 2 && cast(AshamanesFrenzy, target))
+        return true;
+    auto const pack = BalanceDruidRotation::PvePack(me, target);
+    if (pack.SafeSplash && pack.Targets >= 3 && (cast(BrutalSlash, target) || cast(Swipe, target)))
+        return true;
+    cast(Shred, target);
+    return true;
 }
 
 void FieldDruidAI::ProcessBearCombat(Unit* pTarget)
