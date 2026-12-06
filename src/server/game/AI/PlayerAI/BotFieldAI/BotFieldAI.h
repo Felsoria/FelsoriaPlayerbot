@@ -58,6 +58,9 @@ protected:
     PvpLegionRotation m_PvpRotation;
     BotActivityPolicy::Attempts m_OptionalPreparation;
     bool ProcessLegionPvp(Unit* target);
+    bool ProcessWindwalkerWorldCombat(Unit* target);
+    bool ProcessHavocWorldCombat(Unit* target, bool inMelee);
+    FelsoriaCombatPolicy::RetryBook m_WorldMeleeRetry;
 
 	bool ProcessGroupInvite();
 	bool TryUpMount();

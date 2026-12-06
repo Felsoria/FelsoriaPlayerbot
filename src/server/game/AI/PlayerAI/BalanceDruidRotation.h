@@ -51,11 +51,13 @@ inline bool IsInMoonkinForm(Player const* bot)
     return bot->HasAura(MoonkinForm) || bot->HasAura(Incarnation);
 }
 
-inline Pack PvePack(Player* bot, Unit* target)
+inline Pack PvePack(Player* bot, Unit* target, Unit* center = nullptr)
 {
     Pack pack;
+    if (!center)
+        center = target;
     std::list<Creature*> creatures;
-    target->GetCreatureListInGrid(creatures, 15.0f);
+    center->GetCreatureListInGrid(creatures, 15.0f);
     for (Creature* creature : creatures)
     {
         if (creature == target || !creature->isAlive() || !bot->InSamePhase(creature) ||
@@ -66,7 +68,7 @@ inline Pack PvePack(Player* bot, Unit* target)
         if (BotUtility::IsCombatControl(creature) ||
             !(defending && (defending == bot || (bot->GetGroup() && defending->GetGroup() == bot->GetGroup()))))
             pack.SafeSplash = false;
-        else if (target->GetDistance(creature) <= 8.0f)
+        else if (center->GetDistance(creature) <= 8.0f)
             ++pack.Targets;
     }
     return pack;

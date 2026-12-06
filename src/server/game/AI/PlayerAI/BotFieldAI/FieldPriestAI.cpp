@@ -1,5 +1,6 @@
 
 #include "BotFieldClassAI.h"
+#include "FieldLegionRotation.h"
 
 void FieldPriestAI::UpdateTalentType()
 {
@@ -10,6 +11,7 @@ void FieldPriestAI::ResetBotAI()
 {
 	UpdateTalentType();
 	BotFieldAI::ResetBotAI();
+    m_ShadowWorldRetry.Clear();
 	m_ReadyCurrentPrayer = 0;
 	InitializeSpells(me);
 
@@ -309,13 +311,138 @@ void FieldPriestAI::ProcessHealthSpell(Unit* pTarget)
 	ProcessDispel();
 }
 
+bool FieldPriestAI::ProcessShadowWorldCombat(Unit* target)
+{
+    constexpr uint32 Shadow = 258;
+    constexpr uint32 Shadowform = 232698;
+    constexpr uint32 Voidform = 194249;
+    constexpr uint32 VoidEruption = 228260;
+    constexpr uint32 VoidBolt = 205448;
+    constexpr uint32 LegacyOfTheVoid = 193225;
+    constexpr uint32 ShadowWordPain = 589;
+    constexpr uint32 VampiricTouch = 34914;
+    constexpr uint32 Misery = 238558;
+    constexpr uint32 MindBlast = 8092;
+    constexpr uint32 MindFlay = 15407;
+    constexpr uint32 ShadowWordDeath = 32379;
+    constexpr uint32 ReaperOfSouls = 199853;
+    constexpr uint32 VoidTorrent = 205065;
+    constexpr uint32 Shadowfiend = 34433;
+    constexpr uint32 Mindbender = 200174;
+    constexpr uint32 ShadowWordVoid = 205351;
+    constexpr uint32 ShadowCrash = 205385;
+    constexpr uint32 Dispersion = 47585;
+    constexpr uint32 PowerWordShield = 17;
+    constexpr uint32 ShadowMend = 186263;
+
+    if (!FieldLegionRotation::Applies(me, target, Shadow, MindFlay))
+        return false;
+    if (!FieldLegionRotation::CanFight(me, target) || me->HasAura(Dispersion) ||
+        BotUtility::TryCombatInterrupt(me, target, m_Movement))
+        return true;
+
+    auto cast = [&](uint32 spell, Unit* unit, uint32 repeatDelay = 0) {
+        return FieldLegionRotation::Cast(me, unit, spell, m_Movement, m_ShadowWorldRetry, repeatDelay);
+    };
+
+    float const health = me->GetHealthPct();
+    if (health < 20.0f && cast(Dispersion, me))
+        return true;
+    if (health < 40.0f && !me->HasAura(PowerWordShield) && cast(PowerWordShield, me))
+        return true;
+    if (health < 32.0f && cast(ShadowMend, me))
+        return true;
+
+    bool const inVoidform = me->HasAura(Voidform);
+    if (!inVoidform && !me->HasAura(Shadowform) && cast(Shadowform, me))
+        return true;
+
+    // In Voidform, the spellbook can expose Void Bolt via an action-bar override.
+    SpellInfo const* eruption = BalanceDruidRotation::Resolve(me, VoidEruption);
+    if (inVoidform && ((eruption && eruption->Id == VoidBolt && cast(VoidEruption, target)) || cast(VoidBolt, target)))
+        return true;
+
+    float const enemyHealth = target->GetHealthPct();
+    bool const reaper = me->HasSpell(ReaperOfSouls) || me->HasAura(ReaperOfSouls);
+    if (enemyHealth < (reaper ? 35.0f : 20.0f) && cast(ShadowWordDeath, target))
+        return true;
+
+    bool const worthDotting = enemyHealth >= 25.0f;
+    if (worthDotting)
+    {
+        bool const refreshPain = BalanceDruidRotation::NeedsDot(me, target, ShadowWordPain, ShadowWordPain);
+        bool const refreshTouch = BalanceDruidRotation::NeedsDot(me, target, VampiricTouch, VampiricTouch);
+        bool const misery = me->HasAura(Misery) || me->HasSpell(Misery);
+        if (misery && (refreshPain || refreshTouch) && cast(VampiricTouch, target, 3000))
+            return true;
+        if (refreshPain && cast(ShadowWordPain, target, 3000))
+            return true;
+        if (!misery && refreshTouch && cast(VampiricTouch, target, 3000))
+            return true;
+    }
+
+    int32 const insanity = me->GetPower(POWER_INSANITY);
+    // This core stores Insanity in hundredths and grants Legacy entry at 65.
+    int32 const entry = me->HasAura(LegacyOfTheVoid) ? 6500 : 10000;
+    if (!inVoidform && worthDotting && insanity >= entry && eruption && eruption->Id == VoidEruption)
+    {
+        // The Felsoria spell data filters Eruption to targets with Pain or Touch
+        // within 100 yards. Guard secondary targets, including dots from other priests.
+        auto wouldHitUnrelatedTarget = [&](Unit* unit) {
+            if (unit == target || !unit->isAlive() || !me->InSamePhase(unit) || !me->IsValidAttackTarget(unit) ||
+                (!unit->HasAura(ShadowWordPain) && !unit->HasAura(VampiricTouch)))
+                return false;
+            if (unit->GetCharmerOrOwnerPlayerOrPlayerItself() || BotUtility::IsCombatControl(unit))
+                return true;
+            Unit* victim = unit->getVictim();
+            Player* defender = victim ? victim->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+            return defender != me && !(defender && me->GetGroup() && defender->GetGroup() == me->GetGroup());
+        };
+        std::list<Creature*> creatures;
+        std::list<Player*> players;
+        me->GetCreatureListInGrid(creatures, 100.0f);
+        me->GetPlayerListInGrid(players, 100.0f);
+        if (!std::any_of(creatures.begin(), creatures.end(), wouldHitUnrelatedTarget) &&
+            !std::any_of(players.begin(), players.end(), wouldHitUnrelatedTarget) && cast(VoidEruption, target))
+            return true;
+    }
+
+    if (inVoidform && worthDotting && insanity <= 4500)
+    {
+        Aura const* pain = target->GetAura(ShadowWordPain, me->GetGUID());
+        Aura const* touch = target->GetAura(VampiricTouch, me->GetGUID());
+        if (pain && pain->GetDuration() > 4000 && touch && touch->GetDuration() > 4000 && cast(VoidTorrent, target))
+            return true;
+    }
+    Creature const* creature = target->ToCreature();
+    if (enemyHealth >= 45.0f && (creature->isElite() || creature->isWorldBoss()) &&
+        insanity <= (inVoidform ? 5500 : 3500) && (cast(Mindbender, target) || cast(Shadowfiend, target)))
+        return true;
+    auto const pack = BalanceDruidRotation::PvePack(me, target);
+    if (pack.SafeSplash && pack.Targets >= 3 && cast(ShadowCrash, target))
+        return true;
+    if (cast(MindBlast, target) || (insanity <= 7500 && cast(ShadowWordVoid, target)))
+        return true;
+
+    // In Legion Mind Flay splashes when its target carries the priest's Pain.
+    if (pack.SafeSplash || !target->HasAura(ShadowWordPain, me->GetGUID()))
+        cast(MindFlay, target);
+    return true;
+}
+
 void FieldPriestAI::ProcessMeleeSpell(Unit* pTarget)
 {
+    if (ProcessShadowWorldCombat(pTarget))
+        return;
+
 	ProcessDispel();
 }
 
 void FieldPriestAI::ProcessRangeSpell(Unit* pTarget)
 {
+    if (ProcessShadowWorldCombat(pTarget))
+        return;
+
 	if (!me->HasAura(PriestGuard_DefFear) && TryCastSpell(PriestGuard_DefFear, me) == SpellCastResult::SPELL_CAST_OK)
 		return;
 	if (pTarget->GetHealthPct() < 8 && TryCastSpell(PriestDebuf_Drown, pTarget) == SpellCastResult::SPELL_CAST_OK)

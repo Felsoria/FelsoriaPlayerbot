@@ -21,7 +21,7 @@ inline bool CanFight(Player* bot, Unit* enemy)
 }
 
 inline bool Cast(Player* bot, Unit* target, uint32 spellId, BotBGAIMovement* movement,
-    FelsoriaCombatPolicy::RetryBook& retry, uint32 repeatDelay = 0)
+    FelsoriaCombatPolicy::RetryBook& retry, uint32 repeatDelay = 0, bool playerCast = false)
 {
     SpellInfo const* info = BalanceDruidRotation::Resolve(bot, spellId);
     uint32 const now = getMSTime();
@@ -43,6 +43,8 @@ inline bool Cast(Player* bot, Unit* target, uint32 spellId, BotBGAIMovement* mov
     targets.SetDst(*target);
     TriggerCastData castData;
     castData.triggerFlags = TRIGGERED_NONE;
+    // The core uses the player-cast flag for Combo Strikes, Hit Combo and spell procs.
+    castData.replaced = playerCast;
     Spell* spell = new Spell(bot, info, castData);
     SpellCastResult const result = spell->prepare(&targets);
     if (result != SPELL_CAST_OK)

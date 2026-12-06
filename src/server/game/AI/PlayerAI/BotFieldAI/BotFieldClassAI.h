@@ -163,6 +163,10 @@ protected:
 	void UpEnergy() override;
 
 private:
+    bool ProcessWorldLegionCombat(Unit* target);
+    void ProcessWorldOutlaw(Unit* target, bool inMelee, bool safeCleave, int32 comboSpace, bool spend);
+    void ProcessWorldSubtlety(Unit* target, bool inMelee, int32 comboSpace, bool spend);
+    FelsoriaCombatPolicy::RetryBook m_RogueWorldRetry;
 	uint32 m_BotTalentType;
 	uint8 m_IsUpedPoison;
 };
@@ -290,6 +294,8 @@ public:
 	bool IsAttacker() override;
 
 private:
+    bool ProcessEnhancementWorldCombat(Unit* target, bool inMelee);
+    FelsoriaCombatPolicy::RetryBook m_EnhancementWorldRetry;
 	uint32 m_BotTalentType;
 	ShamanTotemPattern m_CurrentPattern;
 };
@@ -415,6 +421,8 @@ public:
 	bool IsAttacker() override;
 
 private:
+    bool ProcessShadowWorldCombat(Unit* target);
+    FelsoriaCombatPolicy::RetryBook m_ShadowWorldRetry;
 	uint32 m_BotTalentType;
 	uint32 m_ReadyCurrentPrayer;
 };
