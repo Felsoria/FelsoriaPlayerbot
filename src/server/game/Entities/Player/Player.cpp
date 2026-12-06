@@ -39162,9 +39162,9 @@ bool Player::CheckNeedTenacityFlush()
     return false;
 }
 
-bool Player::ResetPlayerToLevel(uint32 level, uint32 talent, bool needTenacity)
+bool Player::ResetPlayerToLevel(uint32 level, uint32 talent, bool needTenacity, uint32 specializationId)
 {
-    return m_PlayerBotSetting->ResetPlayerToLevel(level, talent, needTenacity);
+    return m_PlayerBotSetting->ResetPlayerToLevel(level, talent, needTenacity, specializationId);
 }
 
 bool Player::IsSettingFinish()

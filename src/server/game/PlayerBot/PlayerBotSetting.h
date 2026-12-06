@@ -112,7 +112,7 @@ public:
     uint32 GetPreparationStep() const { return m_ResetStep; }
     uint32 GetPreparationAttempts() const { return m_RepairAttempts; }
     bool IsPreparationRepair() const { return m_RepairOnly; }
-	bool ResetPlayerToLevel(uint32 level, uint32 talent, bool tenacity = false);
+	bool ResetPlayerToLevel(uint32 level, uint32 talent, bool tenacity = false, uint32 specializationId = 0);
 	uint32 SwitchPlayerTalent(uint32 talent);
 	void SupplementAmmo();
 	void UpdateReset();
@@ -182,6 +182,7 @@ private:
 	Player* m_Player;
 	BotNeedEquips m_NeedEquips;
 	uint32 m_ActiveTalentType;
+	ChrSpecializationEntry const* m_RequestedSpecialization = nullptr;
 
 	static uint32 classesTrainersGUID[MAX_CLASSES][2];
 	static BotTalentPage classesTalents[MAX_CLASSES][3];

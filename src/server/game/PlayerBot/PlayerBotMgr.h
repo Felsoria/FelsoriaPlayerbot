@@ -25,6 +25,7 @@
 class ObjectGuid;
 struct LFGBotRequirement;
 struct BotGlobleSchedule;
+struct ChrSpecializationEntry;
 class PlayerBotSession;
 class WorldSession;
 class Battleground;
@@ -451,6 +452,7 @@ private:
 	{
 		uint32 guid = 0;
 		uint32 targetLevel = 0;
+		uint32 specializationId = 0;
 		uint32 targetMap = 0;
 		uint32 targetZone = 0;
 		uint32 targetArea = 0;
@@ -492,6 +494,10 @@ private:
 			return !quarantined && !guid && !purpose && !creating && !retiring;
 		}
 	};
+    // Specialization reservations are counted while m_dynamicLock is held.
+    ChrSpecializationEntry const* SelectDynamicSpecialization(DynamicLease const& lease,
+        std::vector<uint8> const& classes) const;
+    std::map<std::pair<uint8, uint32>, uint64> m_dynamicSpecializationAssignments;
     struct FelsoriaBGPlan
     {
         uint8 groups[2] = {0, 0};

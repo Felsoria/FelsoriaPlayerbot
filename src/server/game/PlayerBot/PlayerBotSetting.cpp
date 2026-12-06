@@ -1955,7 +1955,7 @@ uint32 PlayerBotSetting::GetTalentType()
 	return m_ActiveTalentType;
 }
 
-bool PlayerBotSetting::ResetPlayerToLevel(uint32 level, uint32 talent, bool tenacity)
+bool PlayerBotSetting::ResetPlayerToLevel(uint32 level, uint32 talent, bool tenacity, uint32 specializationId)
 {
 	if (!m_Player)
 		return false;
@@ -1963,6 +1963,10 @@ bool PlayerBotSetting::ResetPlayerToLevel(uint32 level, uint32 talent, bool tena
 		level = CheckBotLevel(m_Player, level);
 	if (!m_Finish && !m_RepairFailed)
 		return false;
+    ChrSpecializationEntry const* requested = specializationId ? sChrSpecializationStore.LookupEntry(specializationId) : nullptr;
+    if (specializationId && (!m_Player->IsPlayerBot() || !requested || requested->ClassID != m_Player->getClass()))
+        return false;
+    m_RequestedSpecialization = requested;
     bool const existingMaxLevelBot = m_Player->IsPlayerBot() &&
         m_Player->getLevel() == 110 && level == 110;
     Item const* existingWeapon = m_Player->GetItemByPos(
@@ -1973,10 +1977,12 @@ bool PlayerBotSetting::ResetPlayerToLevel(uint32 level, uint32 talent, bool tena
     m_InitializeArtifactEquipment = existingMaxLevelBot && !EquipIsTidiness() &&
         (!existingWeapon || !existingWeapon->GetTemplate() ||
             !existingWeapon->GetTemplate()->GetArtifactID());
-    if (existingMaxLevelBot && talent == 3)
+    if (existingMaxLevelBot && !requested && talent == 3)
         talent = FindPlayerTalentType(m_Player);
-    m_PreserveExistingTalents = existingMaxLevelBot &&
-        talent == FindPlayerTalentType(m_Player);
+    // The legacy druid index is shared by Feral and Guardian. Compare the
+    // actual specialization ID when the dynamic manager requested a spec.
+    m_PreserveExistingTalents = existingMaxLevelBot && (requested ?
+        requested->ID == m_Player->GetSpecializationId() : talent == FindPlayerTalentType(m_Player));
 	m_RepairOnly = false;
 	m_RepairFailed = false;
 	m_RepairAttempts = 0;
@@ -2051,14 +2057,18 @@ void PlayerBotSetting::UpdateReset()
 	case 1:
 		if (m_Player->IsPlayerBot())
 		{
-			std::vector<ChrSpecializationEntry const*> specs;
-			for (uint32 index = 0; index < MAX_SPECIALIZATIONS; ++index)
-				if (ChrSpecializationEntry const* spec = sDB2Manager.GetChrSpecializationByIndex(m_Player->getClass(), index))
-					specs.push_back(spec);
-			ChrSpecializationEntry const* selected = nullptr;
-			if (!specs.empty() && m_ActiveTalentType == 3)
-				selected = specs[urand(0, uint32(specs.size() - 1))];
-			else
+			ChrSpecializationEntry const* selected = m_RequestedSpecialization;
+			m_RequestedSpecialization = nullptr;
+			if (!selected && m_ActiveTalentType == 3)
+			{
+				std::vector<ChrSpecializationEntry const*> specs;
+				for (uint32 index = 0; index < MAX_SPECIALIZATIONS; ++index)
+					if (ChrSpecializationEntry const* spec = sDB2Manager.GetChrSpecializationByIndex(m_Player->getClass(), index))
+						specs.push_back(spec);
+				if (!specs.empty())
+					selected = specs[urand(0, uint32(specs.size() - 1))];
+			}
+			else if (!selected)
 			{
 				uint32 index = m_ActiveTalentType;
 				if (m_Player->getClass() == CLASS_DRUID && (index == 2 || index == 4))

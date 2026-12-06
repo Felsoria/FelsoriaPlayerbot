@@ -1518,10 +1518,16 @@ bool FelsoriaPrepareBGRole(Player*player,uint32 account,BotGlobleSchedule&settin
     unsigned allowed=FelsoriaBGRole::Supported(player->getClass(),lookup);
     unsigned mask=FelsoriaBGRole::Registry().Reserve(account,context,getMSTime(),allowed);
     if(!mask)return false;
-    unsigned code=FelsoriaBGRole::SelectCode(player->getClass(),mask,player->GetSpecializationId(),lookup,
-        [](unsigned n){return urand(0,n-1);});
-    if(!code)return false;
-    setting.parameter3=code;queue.parameter2=mask;
+    uint32 const preferred = setting.specializationId ? setting.specializationId : player->GetSpecializationId();
+    auto* spec = FelsoriaBGRole::SelectSpecialization(player->getClass(), mask, preferred, lookup,
+        [](unsigned n) { return urand(0, n - 1); });
+    if (!spec)
+        return false;
+    unsigned const code = FelsoriaBGRole::ScheduleCode(player->getClass(), spec->OrderIndex);
+    if (setting.specializationId)
+        setting.specializationId = spec->ID;
+    setting.parameter3 = code;
+    queue.parameter2 = mask;
     TC_LOG_INFO(LOG_FILTER_BATTLEGROUND,"FELSORIA_BG_ROLE_PREP account=%u bg=%u team=%u mask=%u specCode=%u",
         account,queue.parameter1,uint32(player->GetTeamId()),mask,code);
     return true;
@@ -1565,6 +1571,7 @@ bool PlayerBotSession::ProcessSetting(BotGlobleSchedule& schedule)
         preparedBGRole=bg&&bg->IsBattleground()&&!bg->IsArena()&&!bg->IsRated()&&!bg->IsWargame()&&!bg->IsBrawl()&&
             FelsoriaBGRole::Role(pending.parameter2)<3 &&
             pending.parameter2==FelsoriaBGRole::Mask(player->GetSpecializationRole()) &&
+            (!schedule.specializationId || schedule.specializationId == player->GetSpecializationId()) &&
             player->getLevel()==schedule.parameter2 && player->EquipIsTidiness();
         break;
     }
@@ -1576,7 +1583,9 @@ bool PlayerBotSession::ProcessSetting(BotGlobleSchedule& schedule)
     if(preparedBGRole && !needTenacity){schedule.scheduleState=1;return true;}
 	uint32 flushTalent = (schedule.parameter3 > 0 && schedule.parameter3 < 4) ? schedule.parameter3 - 1 :
 		(schedule.parameter3 == 5 || schedule.parameter3 == 6) ? schedule.parameter3 - 1 : 3;
-	player->ResetPlayerToLevel(schedule.parameter2, flushTalent, needTenacity);
+	if (!player->ResetPlayerToLevel(schedule.parameter2, flushTalent, needTenacity, schedule.specializationId) &&
+	    schedule.specializationId)
+		return false;
 	schedule.scheduleState = 1;
 	return false;
 }

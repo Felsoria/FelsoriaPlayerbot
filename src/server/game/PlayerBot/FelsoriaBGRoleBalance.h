@@ -39,11 +39,32 @@ inline unsigned ScheduleCode(unsigned klass,unsigned specIndex){
 template<class Lookup>unsigned Supported(unsigned klass,Lookup lookup){unsigned allowed=0;
  for(unsigned i=0;i<4;++i)if(auto*spec=lookup(klass,i))allowed|=Mask(spec->Role);return allowed;
 }
-template<class Lookup,class Random>unsigned SelectCode(unsigned klass,unsigned mask,unsigned preferred,Lookup lookup,Random random){
- std::vector<unsigned>codes;unsigned role=Role(mask);if(role>=3)return 0;
- for(unsigned i=0;i<4;++i)if(auto*spec=lookup(klass,i))if(unsigned(spec->Role)==role){unsigned code=ScheduleCode(klass,i);
-  if(!code)continue;if(unsigned(spec->ID)==preferred)return code;codes.push_back(code);
- }return codes.empty()?0:codes[random(unsigned(codes.size()))];
+template<class Lookup, class Random>
+auto SelectSpecialization(unsigned klass, unsigned mask, unsigned preferred, Lookup lookup, Random random)
+    -> decltype(lookup(klass, 0))
+{
+    unsigned const role = Role(mask);
+    if (role >= 3)
+        return nullptr;
+
+    std::vector<decltype(lookup(klass, 0))> specs;
+    for (unsigned index = 0; index < 4; ++index)
+    {
+        auto* spec = lookup(klass, index);
+        if (!spec || unsigned(spec->Role) != role || !ScheduleCode(klass, index))
+            continue;
+        if (unsigned(spec->ID) == preferred)
+            return spec;
+        specs.push_back(spec);
+    }
+    return specs.empty() ? nullptr : specs[random(unsigned(specs.size()))];
+}
+
+template<class Lookup, class Random>
+unsigned SelectCode(unsigned klass, unsigned mask, unsigned preferred, Lookup lookup, Random random)
+{
+    auto* spec = SelectSpecialization(klass, mask, preferred, lookup, random);
+    return spec ? ScheduleCode(klass, spec->OrderIndex) : 0;
 }
 struct Context {unsigned type=0,bracket=0,instance=0,team=0,size=0;};
 inline bool SamePool(Context const&a,Context const&b){
