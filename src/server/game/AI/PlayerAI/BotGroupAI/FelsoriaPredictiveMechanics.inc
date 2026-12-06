@@ -382,7 +382,7 @@ bool BotGroupAI::ProcessPredictiveMechanics()
   if(++attempts>20)return false;
   std::unique_ptr<PathGenerator> path(new PathGenerator(me));
   if(!path->CalculatePath(p.GetPositionX(),p.GetPositionY(),p.GetPositionZ(),false,false,false) || path->GetPathType()!=PATHFIND_NORMAL){++rejectPath;return false;}
-  if(PathApproachesBlockedBoss(*path))return false;
+  if(PathApproachesBlockedBoss(path->GetPath()))return false;
   auto const& pts=path->GetPath();if(pts.size()<2)return false;
   auto const& end=pts.back();
   float dx=end.x-p.GetPositionX(),dy=end.y-p.GetPositionY();
@@ -703,14 +703,13 @@ bool BotGroupAI::ProcessBossPullSafety()
  return false;
 }
 
-bool BotGroupAI::PathApproachesBlockedBoss(PathGenerator const& path)
+bool BotGroupAI::PathApproachesBlockedBoss(std::vector<G3D::Vector3> const& points)
 {
  if(!me->GetMap() || !me->GetMap()->IsDungeon() || !me->GetGroup())return false;
  auto const& cache=FelsoriaMechanicRuntime::nearby(me,getMSTime());
  for(auto guid:cache.creatures)if(auto boss=ObjectAccessor::GetCreature(*me,guid)){
   if(!ShouldBlockBossPull(boss))continue;
   float r=boss->GetAttackDistance(me)+2;
-  auto const& points=path.GetPath();
   for(size_t i=1;i<points.size();++i){auto a=points[i-1],b=points[i];
    if(std::fabs(b.z-boss->GetPositionZ())<6 && FelsoriaMechanics::segmentDistance2(
        {boss->GetPositionX(),boss->GetPositionY()},{a.x,a.y},{b.x,b.y})<r*r)return true;

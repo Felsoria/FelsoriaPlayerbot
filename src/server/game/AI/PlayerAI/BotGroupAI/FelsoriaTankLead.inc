@@ -73,7 +73,7 @@ bool BotGroupAI::ProcessTankLeadFormation()
             heading-anchor->GetOrientation()+std::atan2(lateral,forward));
         if(std::fabs(dest.GetPositionZ()-anchor->GetPositionZ())>4.5f)continue;
         PathGenerator path(me);
-        if(!path.CalculatePath(dest.GetPositionX(),dest.GetPositionY(),dest.GetPositionZ(),false,false,false) || !safePath(path) || PathApproachesBlockedBoss(path))continue;
+        if(!path.CalculatePath(dest.GetPositionX(),dest.GetPositionY(),dest.GetPositionZ(),false,false,false) || !safePath(path) || PathApproachesBlockedBoss(path.GetPath()))continue;
         auto const& end=path.GetPath().back();
         float ex=end.x-dest.GetPositionX(),ey=end.y-dest.GetPositionY();
         if(ex*ex+ey*ey>0.25f || std::fabs(end.z-dest.GetPositionZ())>1.5f)continue;

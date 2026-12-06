@@ -14,6 +14,7 @@
 #include "PathGenerator.h"
 #include "Map.h"
 #include "GameObject.h"
+#include "InstanceScript.h"
 #include <cmath>
 #include "BotBGAIMovement.h"
 #include "PlayerBotMgr.h"
@@ -2146,7 +2147,7 @@ void BotGroupAI::ProcessFollowToMaster()
                 return;
         }
 
-        if (TryPartyFollowPath(m_MasterPlayer->GetPosition(), 2.0f))
+        if (TryPartyFollowPath(m_MasterPlayer->GetPosition(), 2.0f) || TryCordanaApproachFollow())
             return;
         if (m_RdfTraceTick == 10000)
             TC_LOG_INFO(LOG_FILTER_LFG, "PARTY_FOLLOW_PATH_BLOCKED account=%u map=%u", me->GetSession()->GetAccountId(), me->GetMapId());
