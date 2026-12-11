@@ -26,7 +26,7 @@ inline bool segmentsCross(Vec a,Vec b,Vec c,Vec d){
 // Floor and sight callbacks use the bot's current map and phases.
 template<class Floor,class Sight>
 inline bool walkableEscape(std::vector<Vec> const& route,Floor floor,Sight sight,
-                           float maxLength=45.0f){
+                           float maxLength=45.0f,float landingClearance=0.65f){
  if(route.size()<2)return false;
  float total=0;
  for(auto const& p:route)
@@ -45,7 +45,7 @@ inline bool walkableEscape(std::vector<Vec> const& route,Floor floor,Sight sight
  Vec end=route.back();
  for(unsigned i=0;i<8;++i){
   float angle=float(i)*0.78539816339f;
-  Vec side{end.x+0.65f*std::cos(angle),end.y+0.65f*std::sin(angle),end.z};
+  Vec side{end.x+landingClearance*std::cos(angle),end.y+landingClearance*std::sin(angle),end.z};
   float z=floor(side);
   if(!std::isfinite(z)||std::fabs(z-end.z)>1.0f||!sight(end,side))return false;
  }
@@ -170,37 +170,85 @@ struct Hazard {
   return swept(shape,pose(begin),pose(end),p,q,margin<0?avoidanceMargin(shape):margin);
  }
 };
+constexpr float EscapeClearance=0.25f;
+
+inline bool dangerUnderfoot(Vec position,std::vector<Hazard> const& hazards){
+ for(auto const& hazard:hazards)
+  for(unsigned i=0;i<3;++i)
+   if(hazard.crossing(position,position,float(i)/10,float(i+1)/10,0.0f))return true;
+ return false;
+}
+
+inline float escapeDepth(Hazard const& hazard,Vec p,float time,float margin){
+ if(!hazard.contains(p,time,margin))return 0;
+ Vec q=local(p,hazard.pose(time));
+ if(hazard.shape.polygon.empty())
+  return std::max(0.0f,hazard.shape.radius+margin-std::sqrt(q.x*q.x+q.y*q.y));
+ auto const& polygon=hazard.shape.polygon;
+ float edge=segmentDistance2(q,polygon.back(),polygon.front());
+ for(size_t i=1;i<polygon.size();++i)
+  edge=std::min(edge,segmentDistance2(q,polygon[i-1],polygon[i]));
+ float distanceToEdge=std::sqrt(edge);
+ return hazard.shape.contains(q)?distanceToEdge+margin:std::max(0.0f,margin-distanceToEdge);
+}
 inline Vec positionOnPath(std::vector<Vec> const& path,float travel){
  if(path.empty())return {};
  for(size_t i=1;i<path.size();++i){float l=distance(path[i-1],path[i]);if(travel<=l)return lerp(path[i-1],path[i],l>0?travel/l:0);travel-=l;}
  return path.back();
 }
 // Moving threats are guaranteed only within the rolling 1.5 second snapshot horizon.
-inline bool pathSafe(std::vector<Vec> const& path,float speed,std::vector<Hazard> const& hazards,bool allowInitialStay=false){
- if(path.size()<2||speed<=0)return false;
- float total=0;for(size_t i=1;i<path.size();++i)total+=distance(path[i-1],path[i]);
- float arrival=total/speed;
+// Both a prospective path and a running spline use the same timed hazard checks.
+template<class PositionAt>
+inline bool trajectorySafe(PositionAt positionAt,float arrival,std::vector<Hazard> const& hazards,
+                           float margin=-1.0f,bool allowEscapeStep=false){
+ Vec start=positionAt(0),end=positionAt(arrival);
+ bool partial=false,progress=false;
  for(auto const& h:hazards){
   // FELSORIA_AOE_ESCAPE_V8: an upcoming marker already surrounds the bot.
   // Even if damage starts before it can leave, running out is better than
   // rejecting every escape and standing still. Never allow re-entry/new hazards.
-  bool initial=h.contains(path.front(),0),exited=!initial;
+  // Starting in the clearance buffer grants no permission to cross the effect.
+  float const travelMargin=margin>=0 && !h.contains(start,0,0.0f) &&
+   h.contains(start,0,margin)?0.0f:margin;
+  bool const initiallyInside=h.contains(start,0,travelMargin);
+  bool exited=!initiallyInside;
   float until=h.moving?std::min(arrival+0.5f,1.5f):arrival+0.5f;
   // Include activation/deactivation boundaries, not just fixed 100ms samples.
   for(float t=0;t<until;){
    float next=std::min(until,t+0.1f);
    if(h.active>t && h.active<next)next=h.active;
    if(h.expires>t && h.expires<next)next=h.expires;
-   Vec a=positionOnPath(path,t*speed),b=positionOnPath(path,next*speed);
-   if(h.crossing(a,b,t,next) && exited)return false;
-   if(!h.contains(b,next))exited=true;
+   Vec a=positionAt(t),b=positionAt(next);
+   if(h.crossing(a,b,t,next,travelMargin) && exited)return false;
+   if(!h.contains(b,next,travelMargin))exited=true;
    t=next;
   }
-  if(!exited && h.expires>=until && !allowInitialStay)return false;
-  if(!h.moving && h.hit(path.back(),std::max(arrival,h.active)) &&
-     !(allowInitialStay && initial && !exited))return false;
+  // For a wide moving footprint the landing may be beyond the forecast.
+  // Use the last known position there, and revalidate the route as it moves.
+  bool const insideAtEnd=h.moving ? (!exited && h.expires>=until &&
+   (arrival<=until || h.contains(end,until,margin))) : h.hit(end,std::max(arrival,h.active),margin);
+  if(insideAtEnd){
+   if(!allowEscapeStep || exited || !h.contains(start,0,0.0f) || (h.moving && arrival>until))return false;
+   // Each still-overlapping hazard must get no deeper. At least one of the
+   // starting hazards must get shallower than if the bot had stayed still.
+   float before=std::min(escapeDepth(h,start,0,margin),escapeDepth(h,start,arrival,margin));
+   float after=escapeDepth(h,end,arrival,margin);
+   if(after>before+0.01f)return false;
+   partial=true;
+   progress|=after+std::min(0.35f,distance(start,end)*0.25f)<before;
+  }else if(allowEscapeStep && initiallyInside && h.hit(start,arrival,0.0f)){
+   progress=true;
+  }
  }
- return true;
+ return !partial || progress;
+}
+inline bool pathSafe(std::vector<Vec> const& path,float speed,std::vector<Hazard> const& hazards,
+                     float margin=-1.0f,bool allowEscapeStep=false){
+ if(path.size()<2 || speed<=0)return false;
+ if(hazards.empty())return true;
+ float total=0;
+ for(size_t i=1;i<path.size();++i)total+=distance(path[i-1],path[i]);
+ return trajectorySafe([&](float t){return positionOnPath(path,t*speed);},total/speed,hazards,margin,allowEscapeStep);
 }
 }
 #endif

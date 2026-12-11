@@ -1116,6 +1116,7 @@ void BotGroupAI::UpdateAI(uint32 diff)
         ProcessRdfVaultBridges()) {
         m_MechanicOwned=false;
         m_MechanicMoving=false;
+        m_MechanicSurvival=false;
         m_RdfAvoidMoving=false;
         return;
     }
@@ -1138,7 +1139,11 @@ void BotGroupAI::UpdateAI(uint32 diff)
 				return;
     m_CombatCastIssued = false;
     if(mechanic){
-        // In a real shelter keep healing/casting, with repositioning disabled.
+        ClearMechanicAura();
+        if(m_MechanicSurvival){
+            if(me->GetHealthPct()<30.0f)m_UsePotion.TryUsePotion();
+            return;
+        }
         Unit* enemy=GetCombatTarget();
         ProcessRdfLegionRotation(enemy,true);
         return;
@@ -2657,8 +2662,8 @@ void BotGroupAI::ResetDungeonMovementAfterTeleport()
 {
     // V12: only transient AI movement; native roots/fear and explicit stop remain intact.
     m_Movement->ClearMovement();me->GetMotionMaster()->Clear();me->StopMoving();
-    m_MechanicOwned=false;m_MechanicMoving=false;m_MechanicTick=0;
-    m_MechanicBlockedUntil=0;m_MechanicSearchOffset=0;m_MechanicProgressTime=0;
+    m_MechanicOwned=false;m_MechanicMoving=false;m_MechanicSurvival=false;m_MechanicTick=0;
+    m_MechanicSplineId=0;m_MechanicFailedUntil=0;m_MechanicSearchOffset=0;m_MechanicProgressTime=0;
     m_RdfAvoidMoving=false;m_RdfAvoidScan=0;m_RdfFormationMoving=false;
     m_RdfFormationTick=0;m_RdfFormationProgressTime=0;m_RdfFormationRecoveryAttempt=0;
     m_RdfPositionTick=0;m_RdfPositionAttempt=0;m_RdfRepositionRequested=false;

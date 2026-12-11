@@ -157,12 +157,12 @@ protected:
     bool ShouldBlockBossPull(Unit* target);
     bool ProcessBossPullSafety();
     bool PathApproachesBlockedBoss(std::vector<G3D::Vector3> const& points);
-    bool m_MechanicOwned=false,m_MechanicMoving=false;
+    bool m_MechanicOwned=false,m_MechanicMoving=false,m_MechanicSurvival=false;
     uint32 m_MechanicTick=0,m_MechanicLog=0,m_MechanicMap=0,m_MechanicInstance=0;
-    uint32 m_MechanicBlockedUntil=0;
+    uint32 m_MechanicSplineId=0,m_MechanicFailedUntil=0;
     uint32 m_MechanicProgressTime=0,m_MountFollowAttempt=0;
     unsigned m_MechanicSearchOffset=0;
-    Position m_MechanicDestination,m_MechanicProgressPosition;
+    Position m_MechanicDestination,m_MechanicProgressPosition,m_MechanicFailedDestination;
     ObjectGuid m_BossPullGuid;
     uint32 m_BossPullCheck=0,m_BossPullLog=0;
     bool m_BossPullBlocked=false;
