@@ -1624,6 +1624,64 @@ bool Player::UpdateBotGrounding(uint32 diff)
     return false;
 }
 
+static bool TryRecoverUnderbellyLocation(Player& player)
+{
+    constexpr uint32 UnderbellyMap = 1502;
+    constexpr uint32 BrokenIslesMap = 1220;
+    constexpr uint32 DalaranZone = 7502;
+    constexpr uint32 UnderbellyZone = 8392;
+    if (player.GetMapId() != UnderbellyMap || player.GetInstanceId() || !player.isAlive() ||
+        player.IsTeleportPending() || player.IsChangeMap() || player.isInFlight() ||
+        !player.m_taxi.empty() || player.GetTransport() || player.GetVehicleBase())
+        return false;
+
+    float const x = player.GetPositionX();
+    float const y = player.GetPositionY();
+    float const z = player.GetPositionZ();
+    float const orientation = player.GetOrientation();
+    if (!MapManager::IsValidMapCoord(BrokenIslesMap, x, y, z, orientation))
+        return false;
+
+    Map const* overlay = player.GetMap();
+    if (overlay->GetHeight(x, y, MAX_HEIGHT, false) > INVALID_HEIGHT ||
+        overlay->GetHeight(x, y, z) > INVALID_HEIGHT)
+        return false;
+
+    // Read the destination tile without accessing another map thread's grid.
+    GridCoord const grid = Trinity::ComputeGridCoord(x, y);
+    uint32 const tileX = MAX_NUMBER_OF_GRIDS - 1 - grid.x_coord;
+    uint32 const tileY = MAX_NUMBER_OF_GRIDS - 1 - grid.y_coord;
+    std::string const fileName = Trinity::StringFormat("%smaps/%04u_%02u_%02u.map",
+        sWorld->GetDataPath().c_str(), BrokenIslesMap, tileX, tileY);
+    GridMap terrain;
+    if (!terrain.loadData(fileName.c_str()))
+        return false;
+
+    uint32 const areaId = terrain.getArea(x, y);
+    AreaTableEntry const* area = sAreaTableStore.LookupEntry(areaId);
+    if (!area || area->ContinentID != BrokenIslesMap)
+        return false;
+    uint32 const zone = area->ParentAreaID ? area->ParentAreaID : areaId;
+    if (zone == DalaranZone || zone == UnderbellyZone)
+        return false;
+
+    SeamlessTeleportData const* zoneTransfer = sObjectMgr->GetSeamlessTeleportZone(zone);
+    SeamlessTeleportData const* areaTransfer = sObjectMgr->GetSeamlessTeleportArea(areaId);
+    if ((zoneTransfer && zoneTransfer->ToMapID == UnderbellyMap) ||
+        (areaTransfer && areaTransfer->ToMapID == UnderbellyMap))
+        return false;
+
+    float const ground = terrain.getHeight(x, y);
+    if (!std::isfinite(ground) || ground <= INVALID_HEIGHT || std::fabs(ground - z) > 12.0f)
+        return false;
+    if (!player.TeleportTo(BrokenIslesMap, x, y, std::max(z, ground + 0.2f), orientation))
+        return false;
+
+    TC_LOG_INFO(LOG_FILTER_MAPS, "FELSORIA_UNDERBELLY_LOCATION_RECOVERY guid=%u area=%u zone=%u",
+        player.GetGUIDLow(), areaId, zone);
+    return true;
+}
+
 void Player::Update(uint32 p_time)
 {
     volatile uint32 guidlow = GetGUIDLow();
@@ -1827,6 +1885,8 @@ void Player::Update(uint32 p_time)
                 // needed for free far all arenas for example
                 if (m_areaId != newarea)
                     UpdateArea(newarea);
+                if (!newzone && !newarea)
+                    TryRecoverUnderbellyLocation(*this);
 
                 m_zoneUpdateTimer = ZONE_UPDATE_INTERVAL;
             }
@@ -10506,6 +10566,12 @@ void Player::UpdateZone(uint32 newZone, uint32 newArea)
         m_zoneId = 0;
         m_areaId = 0;
         m_zoneForce = false;
+    }
+
+    if (!newZone && !newArea && TryRecoverUnderbellyLocation(*this))
+    {
+        m_zoneUpdateTimer = ZONE_UPDATE_INTERVAL;
+        return;
     }
 
     AddDelayedEvent(100, [this]() -> void
@@ -37666,6 +37732,15 @@ void Player::ChaeckSeamlessTeleport(uint32 newZoneOrArea, bool isArea)
     // a running spline onto a different server map.
     if (isInFlight() || (!m_taxi.empty() && GetMotionMaster()->GetCurrentMovementGeneratorType() == FLIGHT_MOTION_TYPE))
         return;
+    // The Dalaran exit is a one-way return to the Broken Isles. Reversing it
+    // when the old zone is Dalaran can put a completed world teleport back on 1502.
+    auto leaveOverlay = [this](SeamlessTeleportData const& transfer)
+    {
+        if (transfer.FromMapID == 1502 && transfer.ToMapID == 1220)
+            return;
+        if (GetMapId() == transfer.ToMapID && GetMapId() != transfer.FromMapID)
+            TeleportTo(transfer.FromMapID, GetPositionX(), GetPositionY(), GetPositionZ(), GetOrientation(), TELE_TO_SEAMLESS);
+    };
     if (!isArea && (m_zoneId ? m_zoneId : m_oldZoneId) != newZoneOrArea)
     {
         SeamlessTeleportData const* from = sObjectMgr->GetSeamlessTeleportZone(m_zoneId ? m_zoneId : m_oldZoneId);
@@ -37675,8 +37750,7 @@ void Player::ChaeckSeamlessTeleport(uint32 newZoneOrArea, bool isArea)
         {
             if (from && !to)
             {
-                if (GetMapId() != from->FromMapID && GetMapId() == from->ToMapID)
-                    TeleportTo(from->FromMapID, GetPositionX(), GetPositionY(), GetPositionZ(), GetOrientation(), TELE_TO_SEAMLESS);
+                leaveOverlay(*from);
             }
             else if (to && !from)
             {
@@ -37702,8 +37776,7 @@ void Player::ChaeckSeamlessTeleport(uint32 newZoneOrArea, bool isArea)
         {
             if (from && !to)
             {
-                if (GetMapId() != from->FromMapID && GetMapId() == from->ToMapID)
-                    TeleportTo(from->FromMapID, GetPositionX(), GetPositionY(), GetPositionZ(), GetOrientation(), TELE_TO_SEAMLESS);
+                leaveOverlay(*from);
             }
             else if (to && !from)
             {
