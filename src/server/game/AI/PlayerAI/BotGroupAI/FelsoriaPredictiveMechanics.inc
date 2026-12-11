@@ -37,6 +37,25 @@ inline Objects const& nearby(Player* bot,uint32 now){
  return cache;
 }
 inline Vec point(Position const& p){return {p.GetPositionX(),p.GetPositionY(),p.GetPositionZ()};}
+inline bool splineSafe(Movement::MoveSpline const& spline,Vec here,int32 remainingMs,
+                       std::vector<Hazard> const& dangers,float margin=-1.0f,bool allowEscapeStep=false)
+{
+ if(dangers.empty())return true;
+ std::vector<Vec> points{here};
+ Movement::MoveSpline future(spline);
+ for(int32 elapsed=0;elapsed<remainingMs;){
+  int32 step=std::min(100,remainingMs-elapsed);
+  future.updateState(step);elapsed+=step;
+  auto p=future.ComputePosition();points.emplace_back(p.x,p.y,p.z);
+ }
+ return trajectorySafe([&](float t){
+  float ms=std::min(t*1000.0f,float(remainingMs));
+  size_t i=size_t(ms/100.0f);
+  if(i+1>=points.size())return points.back();
+  float start=float(i)*100;
+  return lerp(points[i],points[i+1],(ms-start)/std::min(100.0f,float(remainingMs)-start));
+ },float(remainingMs)/1000,dangers,margin,allowEscapeStep);
+}
 inline bool harmful(SpellInfo const* s,unsigned depth=0){
  if(!s)return false;
  if(s->HasEffect(SPELL_EFFECT_SCHOOL_DAMAGE)||s->HasEffect(SPELL_EFFECT_INSTAKILL)||
@@ -133,6 +152,9 @@ inline bool hostileArea(Player* bot,AreaTrigger* at,Hazard& h){
  }
  if(!harm)return false;
  h=area(at);
+ // Native circular triggers test the sum of the player and trigger sizes.
+ if(h.shape.radius>0 && !info.polygon && !(info.hasAreaTriggerBox && info.AllowBoxCheck))
+  h.shape.radius+=bot->GetObjectSize()+at->GetObjectSize();
  if(cordanaWall && ghost->movespline && ghost->movespline->Initialized() && !ghost->movespline->Finalized()){
   h.moving=true;h.frames.clear();
   float dx=at->GetPositionX()-ghost->GetPositionX(),dy=at->GetPositionY()-ghost->GetPositionY();
@@ -159,15 +181,23 @@ inline void appendCastDangers(Player* bot,std::vector<Creature*> const& creature
     bool damage=e->Effect==SPELL_EFFECT_SCHOOL_DAMAGE || e->Effect==SPELL_EFFECT_ENVIRONMENTAL_DAMAGE ||
       e->Effect==SPELL_EFFECT_HEALTH_LEECH || e->Effect==SPELL_EFFECT_INSTAKILL ||
       e->ApplyAuraName==SPELL_AURA_PERIODIC_DAMAGE || e->ApplyAuraName==SPELL_AURA_PERIODIC_DAMAGE_PERCENT;
-    uint32 a=e->TargetA.GetTarget(),b=e->TargetB.GetTarget();
-    bool dest=a==TARGET_UNIT_DEST_AREA_ENEMY || b==TARGET_UNIT_DEST_AREA_ENEMY;
-    if(!damage || !dest || !cast->m_targets.HasDst())continue;
+    if(!damage)continue;
+    Position const* center=nullptr;
+    for(auto const& target:{e->TargetA,e->TargetB}){
+     if(target.GetSelectionCategory()!=TARGET_SELECT_CATEGORY_AREA || target.GetCheckType()!=TARGET_CHECK_ENEMY)continue;
+     if(target.GetReferenceType()==TARGET_REFERENCE_TYPE_DEST && cast->m_targets.HasDst())
+      center=cast->m_targets.GetDstPos();
+     else if(target.GetReferenceType()==TARGET_REFERENCE_TYPE_SRC && cast->m_targets.HasSrc())
+      center=cast->m_targets.GetSrcPos();
+     if(center)break;
+    }
+    if(!center)continue;
     float r=e->CalcRadius(c,cast);if(r<=0 || r>30)continue;
-    Position center=*cast->m_targets.GetDstPos();Hazard h;h.shape.radius=r;
+    Hazard h;h.shape.radius=r;
     h.active=type==CURRENT_CHANNELED_SPELL?0:std::max(0.0f,float(cast->GetFelsoriaRemainingCastTime())/1000-0.2f);
     h.expires=std::max(h.active+0.5f,float(cast->GetFelsoriaRemainingCastTime())/1000);
-    for(unsigned k=0;k<=15;++k)h.frames.push_back({point(center),0});
-    dangers.push_back(std::move(h));break;
+    h.frames.push_back({point(*center),0});
+    dangers.push_back(std::move(h));
    }
   }
  }
@@ -199,37 +229,43 @@ bool BotGroupAI::AllowsDungeonRoute(std::vector<FelsoriaMechanics::Vec> const& r
  for(auto guid:cache.creatures)if(auto c=ObjectAccessor::GetCreature(*me,guid))
   if(c->IsInWorld() && c->isAlive() && me->InSamePhase(c))creatures.push_back(c);
  appendCastDangers(me,creatures,dangers);
- bool noEscape=m_MechanicBlockedUntil && int32(now-m_MechanicBlockedUntil)<0;
- return pathSafe(route,std::max(0.1f,me->GetSpeed(MOVE_RUN)),dangers,noEscape);
+ return pathSafe(route,std::max(0.1f,me->GetSpeed(MOVE_RUN)),dangers);
 }
 
 bool BotGroupAI::ProcessPredictiveMechanics()
 {
  using namespace FelsoriaMechanics;using namespace FelsoriaMechanicRuntime;
  auto release=[&](){
-  if(m_MechanicMoving){m_Movement->ClearMovement();me->StopMoving();}
-  m_MechanicOwned=false;m_MechanicMoving=false;m_RdfAvoidMoving=false;
+  if(m_MechanicOwned)m_UpdateTick=0;
+  m_MechanicOwned=false;m_MechanicMoving=false;m_MechanicSurvival=false;m_RdfAvoidMoving=false;
  };
  if(!me->IsInWorld() || !me->isAlive() || !me->GetGroup() || !me->GetMap() ||
     !me->GetMap()->IsDungeon() || me->InBattleground() || me->InArena()){
-  if(me->IsInWorld())release();else {m_MechanicOwned=false;m_MechanicMoving=false;}
+  if(me->IsInWorld() && m_MechanicMoving && me->movespline->GetId()==m_MechanicSplineId){
+   m_Movement->ClearMovement();me->StopMoving();
+  }
+  release();
   return false;
  }
  if(me->IsBeingTeleported() || me->IsChangeMap() || !m_Teleporting.CanMovement() ||
-    me->GetVehicleBase() || me->IsFlying() || m_StopFollow || m_ForceFlee ||
+    me->GetVehicleBase() || me->GetTransport() || me->IsFlying() ||
+    me->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR) ||
+    m_StopFollow || m_ForceFlee ||
     m_CruxMovement.HasCruxMovement() || !me->IsSettingFinish()){
   // Transfer/lift/explicit command owns movement; never clear that movement here.
-  m_MechanicOwned=false;m_MechanicMoving=false;m_RdfAvoidMoving=false;return false;
+  release();return false;
  }
  if(m_MechanicMap!=me->GetMapId() || m_MechanicInstance!=me->GetInstanceId()){
-  m_MechanicTick=0;m_MechanicOwned=false;m_MechanicMoving=false;
+  release();m_MechanicTick=0;m_MechanicSearchOffset=0;m_MechanicFailedUntil=0;
   m_MechanicMap=me->GetMapId();m_MechanicInstance=me->GetInstanceId();
  }
+ auto const& spline=*me->movespline;
+ bool const ownsSpline=m_MechanicMoving && spline.GetId()==m_MechanicSplineId;
+ bool const hasSpline=spline.Initialized() && !spline.Finalized() && !spline.isCyclic() && !spline.onTransport;
  uint32 now=getMSTime();
- if(m_MechanicTick && !RdfRotationPolicy::elapsed(now,m_MechanicTick,100))return m_MechanicOwned;
+ if(m_MechanicTick && !RdfRotationPolicy::elapsed(now,m_MechanicTick,100) &&
+    (!m_MechanicMoving || (ownsSpline && hasSpline)))return m_MechanicOwned;
  m_MechanicTick=now;
- if(m_MechanicBlockedUntil && int32(now-m_MechanicBlockedUntil)<0)return false;
- m_MechanicBlockedUntil=0;
  auto const& cache=nearby(me,now);uint32 map=me->GetMapId();
  std::vector<AreaTrigger*> areas;std::vector<Creature*> creatures;
  for(auto guid:cache.areas)if(auto at=ObjectAccessor::GetAreaTrigger(*me,guid))
@@ -271,34 +307,67 @@ bool BotGroupAI::ProcessPredictiveMechanics()
  if(ragnarok && !request)request=193781; // Missing real shield is a blocked mechanic, not a made-up shelter.
  appendCastDangers(me,creatures,dangers);
  Vec here=point(me->GetPosition());bool threatened=false;
+ bool const urgent=dangerUnderfoot(here,dangers);
+ bool const urgentRoute=ownsSpline && (urgent || m_MechanicSurvival);
+ auto holdOrRelease=[&](){
+  if(!urgent && !request){release();return false;}
+  if(!m_MechanicOwned || m_MechanicMoving || m_MechanicSurvival!=urgent)m_UpdateTick=0;
+  if(urgent && !m_MechanicSurvival){
+   me->InterruptSpell(CURRENT_GENERIC_SPELL,false);me->InterruptSpell(CURRENT_CHANNELED_SPELL,false);
+  }
+  m_MechanicOwned=true;m_MechanicMoving=false;m_MechanicSurvival=urgent;m_RdfAvoidMoving=false;
+  return true;
+ };
  for(auto const& h:dangers){
   // Visual footprint triggers an immediate move even before activation.
   if(h.contains(here,0)){threatened=true;break;}
   for(unsigned i=0;i<15;++i)if(h.crossing(here,here,float(i)/10,float(i+1)/10)){threatened=true;break;}
  }
- if(!threatened && !request && me->movespline && !me->movespline->Finalized()){
-  auto end=me->movespline->FinalDestination();std::vector<Vec> route{here,{end.x,end.y,end.z}};
-  if(!pathSafe(route,std::max(0.1f,me->GetSpeed(MOVE_RUN)),dangers))threatened=true;
- }
- if(!threatened && !request){release();return false;}
- m_MechanicOwned=true;
  auto satisfies=[&](Vec p,float t){
   if(!request)return true;
   for(auto const& h:shelters)if(t<=h.expires && h.shape.contains(local(p,h.pose(t)),-0.75f))return true;
   return false;
  };
- if(IsNotMovement()){
-  m_MechanicMoving=false;
+ int32 remainingMs=hasSpline?std::max(0,spline.Duration()-spline.GetTimePassed()):0;
+ bool const pathUnsafe=hasSpline && !splineSafe(spline,here,remainingMs,dangers,
+  urgentRoute?EscapeClearance:-1.0f,urgentRoute);
+ if(!urgent && !threatened && !pathUnsafe && !request){
+  if(ownsSpline && hasSpline){m_Movement->ClearMovement();me->StopMoving();}
+  release();m_MechanicSearchOffset=0;m_MechanicFailedUntil=0;return false;
+ }
+ if(me->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_STUNNED | UNIT_STATE_CONFUSED | UNIT_STATE_FLEEING) || IsNotMovement()){
+  if(ownsSpline && hasSpline){m_Movement->ClearMovement();me->StopMoving();}
   if(RdfRotationPolicy::elapsed(now,m_MechanicLog,3000)){
    m_MechanicLog=now;TC_LOG_INFO(LOG_FILTER_LFG,"FELSORIA_MECHANIC_BLOCKED account=%u map=%u reason=movement_disabled",me->GetSession()->GetAccountId(),map);
   }
-  return true;
+  return holdOrRelease();
+ }
+ auto deferDestination=[&](Position const& destination){
+  m_MechanicFailedDestination=destination;m_MechanicFailedUntil=now+1000;
+ };
+ bool stalled=false;
+ if(ownsSpline){
+  if(distance(here,point(m_MechanicProgressPosition))>0.2f){
+   m_MechanicProgressPosition=me->GetPosition();m_MechanicProgressTime=now;
+  }
+  stalled=hasSpline?RdfRotationPolicy::elapsed(now,m_MechanicProgressTime,1000):
+   distance(here,point(m_MechanicDestination))>1.0f;
+  if(stalled)deferDestination(m_MechanicDestination);
+ }
+ if(ownsSpline && hasSpline && !stalled && !pathUnsafe){
+  auto end=spline.FinalDestination();
+  float arrival=float(remainingMs)/1000;
+  if(urgentRoute || (satisfies({end.x,end.y,end.z},arrival) && satisfies({end.x,end.y,end.z},arrival+0.5f))){
+   m_MechanicSurvival=urgentRoute;
+   return true;
+  }
  }
  // Safe inside the correct shelter: hold position but allow the stationary rotation.
  bool safeHere=!threatened;
- if(safeHere && satisfies(here,0) && satisfies(here,0.5f)){
+ if(request && !urgent && safeHere && satisfies(here,0) && satisfies(here,0.5f)){
   if(m_MechanicMoving || !me->IsStopped()){m_Movement->ClearMovement();me->StopMoving();}
-  m_MechanicMoving=false;m_RdfFormationMoving=false;return true;
+  m_RdfFormationMoving=false;
+  return holdOrRelease();
  }
  // Plan with actual unmounted speed: mounting speed cannot shorten an escape deadline.
  me->RemoveAurasByType(SPELL_AURA_MOUNTED);
@@ -314,8 +383,18 @@ bool BotGroupAI::ProcessPredictiveMechanics()
   }
  }
  // Expanded rings let a bot leave a large footprint, not just its centre.
- if(!request)for(float r:{3.0f,5.0f,8.0f,12.0f,16.0f,20.0f,24.0f,32.0f,40.0f})for(unsigned i=0;i<16;++i){
-  Position p;me->GetFirstCollisionPosition(p,r,float(i)*6.28318530718f/16);candidates.push_back(p);
+ if(!request || urgent){
+  for(float r:{3.0f,5.0f,8.0f,12.0f,16.0f,20.0f,24.0f,32.0f,40.0f,52.0f}){
+   if(r>40.0f && !urgent)break;
+   for(unsigned i=0;i<16;++i){
+    float angle=float(i)*6.28318530718f/16;
+    Position p;me->GetFirstCollisionPosition(p,r,angle);candidates.push_back(p);
+    // A ray stops at a corner even when a short navmesh route goes around it.
+    if(urgent && r>=8.0f && distance(here,point(p))<r-1.0f){
+     me->GetNearPosition(p,r,angle);candidates.push_back(p);
+    }
+   }
+  }
  }
  // Stable tie-breaking gives bots different first choices without random oscillation.
  unsigned slot=me->GetGUID().GetCounter()%16;
@@ -355,31 +434,42 @@ bool BotGroupAI::ProcessPredictiveMechanics()
   return me->GetMap()->isInLineOfSight(a.x,a.y,a.z+0.75f,
       b.x,b.y,b.z+0.75f,me->GetPhases());
  };
- auto combatPosition=[&](Vec end){
-  if(request)return true; // Real mechanic shelters can require breaking boss LOS.
+ auto withinCombatRange=[&](Vec end){
+  if(request || urgent)return true;
   if(!combatAnchor)return false; // No grounded combat/follow reference: do not roam.
   Vec anchor=point(combatAnchor->GetPosition());
-  // The endpoint must remain visible to the fight, while allowing a wide AoE exit.
   float limit=(IsTankBotAI() || IsMeleeBotAI())?30.0f:40.0f;
   if(m_MasterPlayer && m_MasterPlayer->GetMap()==me->GetMap() &&
      !withinPartyLeash(here,end,point(m_MasterPlayer->GetPosition()),limit))return false;
-  return distance(end,anchor)<=limit && sight(end,anchor);
+  return distance(end,anchor)<=limit;
  };
- std::unique_ptr<PathGenerator> best;Position bestDest;
+ std::unique_ptr<PathGenerator> best,fallback;Position bestDest,fallbackDest;
  float speed=std::max(0.1f,me->GetSpeed(MOVE_RUN));unsigned attempts=0;
  unsigned rejectGround=0,rejectHazard=0,rejectCombat=0,rejectPath=0;
- auto tryPoint=[&](Position const& p)->bool{
-  if(std::fabs(p.GetPositionZ()-me->GetPositionZ())>4.5f)return false;
+ bool const retryDeferred=m_MechanicFailedUntil && int32(now-m_MechanicFailedUntil)<0;
+ float const margin=urgent?EscapeClearance:-1.0f;
+ std::vector<Vec> tried;
+ auto tryPoint=[&](Position const& p,bool allowEscapeStep)->bool{
+  float const direct=distance(here,point(p));
+  if(std::fabs(p.GetPositionZ()-me->GetPositionZ())>4.5f ||
+     (retryDeferred && distance(point(p),point(m_MechanicFailedDestination))<1.0f) ||
+     (urgent && direct<0.75f))return false;
   // Do not kite into new trash/bosses. Existing encounter enemies may stay in combat.
   for(auto c:creatures)if(!c->isInCombat() && c->IsHostileTo(me) && c->GetReactState()==REACT_AGGRESSIVE){
    float dx=p.GetPositionX()-c->GetPositionX(),dy=p.GetPositionY()-c->GetPositionY();
    float r=c->GetAttackDistance(me)+2;if(dx*dx+dy*dy<r*r && std::fabs(p.GetPositionZ()-c->GetPositionZ())<6)return false;
   }
-  if(!combatPosition(point(p))){++rejectCombat;return false;}
+  if(!withinCombatRange(point(p))){++rejectCombat;return false;}
   float estimate=distance(here,point(p))/speed;
-  if(!satisfies(point(p),estimate))return false;
-  for(auto const& h:dangers)if(!h.moving && h.hit(point(p),std::max(estimate,h.active))){++rejectHazard;return false;}
-  if(++attempts>20)return false;
+  if(!urgent && !satisfies(point(p),estimate))return false;
+  for(auto const& h:dangers)if(!h.moving && h.hit(point(p),std::max(estimate,h.active),margin) &&
+    !(allowEscapeStep && h.contains(here,0,0.0f))){++rejectHazard;return false;}
+  if(urgent){
+   Vec destination=point(p);
+   if(std::any_of(tried.begin(),tried.end(),[&](Vec other){return distance(other,destination)<0.35f;}))return false;
+   tried.push_back(destination);
+  }
+  ++attempts;
   std::unique_ptr<PathGenerator> path(new PathGenerator(me));
   if(!path->CalculatePath(p.GetPositionX(),p.GetPositionY(),p.GetPositionZ(),false,false,false) || path->GetPathType()!=PATHFIND_NORMAL){++rejectPath;return false;}
   if(PathApproachesBlockedBoss(path->GetPath()))return false;
@@ -391,67 +481,72 @@ bool BotGroupAI::ProcessPredictiveMechanics()
   for(auto const& q:pts){Vec v{q.x,q.y,q.z};len+=distance(route.back(),v);route.push_back(v);}
   // No room-sized detour for a short dodge. This grounded route is also
   // available in reverse after the threat disappears.
-  float const direct=distance(here,point(p));
-  float const pathLimit=request ? 75.0f : std::min(55.0f,direct*1.5f+3.0f);
-  if(!walkableEscape(route,floorAt,sight,pathLimit)){++rejectGround;return false;}
-  if(!combatPosition(route.back())){++rejectCombat;return false;}
+  float const pathLimit=urgent?55.0f:(request?75.0f:std::min(55.0f,direct*1.5f+3.0f));
+  if(!walkableEscape(route,floorAt,sight,pathLimit,urgent?0.35f:0.65f)){++rejectGround;return false;}
+  if(!withinCombatRange(route.back())){++rejectCombat;return false;}
   float arrival=len/speed;
-  if(!satisfies(route.back(),arrival) || !satisfies(route.back(),arrival+0.5f) || !pathSafe(route,speed,dangers)){++rejectHazard;return false;}
+  if((!urgent && (!satisfies(route.back(),arrival) || !satisfies(route.back(),arrival+0.5f))) ||
+     !pathSafe(route,speed,dangers,margin,allowEscapeStep)){++rejectHazard;return false;}
   for(auto c:creatures)if(!c->isInCombat() && c->IsHostileTo(me) && c->GetReactState()==REACT_AGGRESSIVE){
    float r=c->GetAttackDistance(me)+2;
    for(size_t i=1;i<route.size();++i)if(std::fabs(route[i].z-c->GetPositionZ())<6 &&
      segmentDistance2({c->GetPositionX(),c->GetPositionY()},route[i-1],route[i])<r*r)return false;
   }
+  // A grounded, reversible escape can round a corner when every visible
+  // landing is dangerous. The combat AI can recover line of sight afterwards.
+  if(!request && !urgent && !sight(route.back(),point(combatAnchor->GetPosition()))){
+   if(!fallback){fallbackDest=p;fallback=std::move(path);}
+   return false;
+  }
   bestDest=p;best=std::move(path);return true;
  };
- // First revalidate the current escape destination; prevent retarget jitter.
- if(m_MechanicMoving)tryPoint(m_MechanicDestination);
  size_t visited=0;
  if(!best && !candidates.empty())for(size_t i=0;i<candidates.size();++i){
   if(attempts>=20)break;
   ++visited;
-  auto const& p=candidates[(i+m_MechanicSearchOffset)%candidates.size()];if(tryPoint(p))break;
+  auto const& p=candidates[(i+m_MechanicSearchOffset)%candidates.size()];if(tryPoint(p,false))break;
+ }
+ if(!best && fallback){bestDest=fallbackDest;best=std::move(fallback);}
+ if(urgent && !best){
+  unsigned const limit=attempts+10;
+  tried.clear();
+  for(size_t i=0;i<candidates.size() && attempts<limit;++i){
+   auto const& p=candidates[(i+m_MechanicSearchOffset)%candidates.size()];
+   if(tryPoint(p,true))break;
+  }
  }
  if(best)m_MechanicSearchOffset=0;
  else if(!candidates.empty())m_MechanicSearchOffset=unsigned((m_MechanicSearchOffset+visited)%candidates.size());
  if(!best){
-  if(m_MechanicMoving){m_Movement->ClearMovement();me->StopMoving();}
-  m_MechanicMoving=false;
+  if((ownsSpline && hasSpline) || pathUnsafe){
+   m_Movement->ClearMovement();me->GetMotionMaster()->Clear();me->StopMoving();
+  }
   if(RdfRotationPolicy::elapsed(now,m_MechanicLog,3000)){
-   m_MechanicLog=now;TC_LOG_INFO(LOG_FILTER_LFG,"FELSORIA_MECHANIC_BLOCKED account=%u map=%u request=%u hazards=%u reason=no_safe_path path=%u ground_or_wall=%u combat=%u hazard=%u attempts=%u",me->GetSession()->GetAccountId(),map,request,uint32(dangers.size()),rejectPath,rejectGround,rejectCombat,rejectHazard,attempts);
+   m_MechanicLog=now;TC_LOG_INFO(LOG_FILTER_LFG,"FELSORIA_MECHANIC_BLOCKED account=%u map=%u request=%u hazards=%u urgent=%u reason=no_safe_path path=%u ground_or_wall=%u combat=%u hazard=%u attempts=%u",me->GetSession()->GetAccountId(),map,request,uint32(dangers.size()),uint32(urgent),rejectPath,rejectGround,rejectCombat,rejectHazard,attempts);
   }
-  if(request)return true; // Real shelters retain their requirement.
-  release();m_MechanicBlockedUntil=now+500;
-  return false; // No escape must not indefinitely disable ordinary combat.
+  return holdOrRelease();
  }
- auto end=best->GetPath().back();
- bool keep=false;
- if(m_MechanicMoving && me->movespline && !me->movespline->Finalized()){
-  auto old=me->movespline->FinalDestination();float dx=old.x-end.x,dy=old.y-end.y,dz=old.z-end.z;
-  keep=dx*dx+dy*dy+dz*dz<0.16f;
-  float moved=me->GetDistance(m_MechanicProgressPosition);
-  if(moved>0.2f){m_MechanicProgressPosition=me->GetPosition();m_MechanicProgressTime=now;}
-  if(RdfRotationPolicy::elapsed(now,m_MechanicProgressTime,1500))keep=false;
+ me->SetStandState(UNIT_STAND_STATE_STAND);
+ m_Movement->ClearMovement();me->GetMotionMaster()->Clear();
+ Movement::MoveSplineInit init(*me);init.MovebyPath(best->GetPath());init.SetWalk(false);
+ if(init.Launch()<=0){
+  deferDestination(bestDest);
+  if((ownsSpline && hasSpline) || pathUnsafe)me->StopMoving();
+  return holdOrRelease();
  }
- if(!keep){
-  me->InterruptSpell(CURRENT_GENERIC_SPELL,false);me->InterruptSpell(CURRENT_CHANNELED_SPELL,false);
-  me->RemoveAurasByType(SPELL_AURA_MOUNTED);me->SetStandState(UNIT_STAND_STATE_STAND);
-  m_Movement->ClearMovement();me->GetMotionMaster()->Clear();
-  Movement::MoveSplineInit init(*me);init.MovebyPath(best->GetPath());init.SetWalk(false);
-  m_MechanicMoving=init.Launch()>0;m_MechanicDestination=bestDest;
-  if (m_MechanicMoving && !request)
-      for (auto const& danger : dangers)
-          if (danger.contains(point(me->GetPosition()),0))
-          {
-              sRegionalBotChatMgr.FullEvent(me,"felsoria_instance_ground_danger",4);
-              break;
-          }
-  m_MechanicProgressPosition=me->GetPosition();m_MechanicProgressTime=now;
-  if(RdfRotationPolicy::elapsed(now,m_MechanicLog,1000)){
-   m_MechanicLog=now;TC_LOG_INFO(LOG_FILTER_LFG,"FELSORIA_MECHANIC_MOVE account=%u map=%u request=%u hazards=%u x=%.2f y=%.2f z=%.2f",me->GetSession()->GetAccountId(),map,request,uint32(dangers.size()),double(end.x),double(end.y),double(end.z));
-  }
+ me->InterruptSpell(CURRENT_GENERIC_SPELL,false);me->InterruptSpell(CURRENT_CHANNELED_SPELL,false);
+ m_MechanicOwned=true;m_MechanicMoving=true;m_MechanicSurvival=urgent;m_RdfAvoidMoving=true;
+ m_MechanicSplineId=spline.GetId();m_MechanicDestination=bestDest;
+ m_MechanicProgressPosition=me->GetPosition();m_MechanicProgressTime=now;
+ m_RdfFormationMoving=false;m_RdfCombatDetourMoving=false;m_RdfCombatDetourSteps=0;
+ m_RdfPositionTick=0;m_RdfFormationTick=0;m_PartyFollowTick=0;
+ if(!request && std::any_of(dangers.begin(),dangers.end(),[&](Hazard const& h){return h.contains(here,0);}))
+  sRegionalBotChatMgr.FullEvent(me,"felsoria_instance_ground_danger",4);
+ if(RdfRotationPolicy::elapsed(now,m_MechanicLog,1000)){
+  auto const& end=best->GetPath().back();
+  m_MechanicLog=now;TC_LOG_INFO(LOG_FILTER_LFG,"FELSORIA_MECHANIC_MOVE account=%u map=%u request=%u hazards=%u x=%.2f y=%.2f z=%.2f",me->GetSession()->GetAccountId(),map,request,uint32(dangers.size()),double(end.x),double(end.y),double(end.z));
  }
- m_RdfFormationMoving=false;m_RdfAvoidMoving=m_MechanicMoving;return true;
+ return true;
 }
 
 // FELSORIA_DODGE_LEASH_V10: no cause whitelist; separation is the trigger.
@@ -601,7 +696,8 @@ bool BotGroupAI::ProcessDungeonLeash(bool bridgeRescue)
   m_Teleporting.SetTeleport(dest,true);
   if(m_Teleporting.CanMovement())continue;
   m_DungeonLeashDestination=dest;
-  reset();m_MechanicOwned=false;m_MechanicMoving=false;m_MechanicTick=0;m_MechanicSearchOffset=0;
+  reset();m_MechanicOwned=false;m_MechanicMoving=false;m_MechanicSurvival=false;
+  m_MechanicTick=0;m_MechanicSearchOffset=0;
   m_RdfAvoidMoving=false;m_RdfFormationMoving=false;m_RdfFormationTick=0;m_RdfPositionTick=0;
   m_RdfTravelArmed=false;m_RdfTravelStable=0;m_VaultBridgeLink=-1;m_VaultBridgeStage=-1;
   m_VaultBridgeIssued=false;m_VaultBridgeRetry=0;m_VaultBridgeFallbackLink=-1;
