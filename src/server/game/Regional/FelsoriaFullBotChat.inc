@@ -45,7 +45,7 @@ std::string ItemText(uint32 id, LocaleConstant locale)
         ":0:0:0:0:0:0:0:0:0:0:0:0|h[" + name + "]|h|r";
 }
 
-std::string QuestText(Player* bot, uint32 id, LocaleConstant locale)
+std::string QuestText(uint32 id, LocaleConstant locale)
 {
     Quest const* quest = sQuestDataStore->GetQuestTemplate(id);
     if (!quest)
@@ -53,7 +53,9 @@ std::string QuestText(Player* bot, uint32 id, LocaleConstant locale)
     std::string title = quest->LogTitle;
     if (auto localized = sQuestDataStore->GetQuestLocale(id))
         ObjectMgr::GetLocaleString(localized->LogTitle, locale, title);
-    return "|cffffff00|Hquest:" + std::to_string(id) + ":" + std::to_string(bot->GetQuestLevel(quest)) +
+    // Match the four fields read by QuestChatLink, including a signed scaling level.
+    return "|cffffff00|Hquest:" + std::to_string(id) + ":" + std::to_string(quest->Level) +
+        ":" + std::to_string(quest->MinLevel) + ":" + std::to_string(quest->MaxScalingLevel) +
         "|h[" + PlainText(title) + "]|h|r";
 }
 
@@ -313,7 +315,7 @@ bool RegionalBotChatManager::FullDeliver(Player* bot, FullTextNotice const& note
         if (note.facts.emptyTarget || (note.key=="use_command" && !tokens.count("<target>")))
             put("<target>", FullFragment("string_empty_link", audience.locale, tokens));
         put("%gem", ItemText(note.facts.extraItem, locale));
-        std::string quest = QuestText(bot, note.facts.quest, locale);
+        std::string quest = QuestText(note.facts.quest, locale);
         put("%quest", quest);
         put("%quest_link", quest);
         put("%quest_links", quest);
