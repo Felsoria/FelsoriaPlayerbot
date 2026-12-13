@@ -25717,6 +25717,11 @@ void Unit::BuildValuesUpdate(uint8 updateType, ByteBuffer* data, Player* target)
                     }
                 }
 
+                // FELSORIA_NPC_TOOLTIP_FILTER_V1: Beast Lore is private to its caster.
+                if (dynamicFlags & UNIT_DYNFLAG_SPECIALINFO)
+                    if (!HasAuraTypeWithCaster(SPELL_AURA_EMPATHY, target->GetGUID()))
+                        dynamicFlags &= ~UNIT_DYNFLAG_SPECIALINFO;
+
                 // unit UNIT_DYNFLAG_TRACK_UNIT should only be sent to caster of SPELL_AURA_MOD_STALKED auras
                 if (dynamicFlags & UNIT_DYNFLAG_TRACK_UNIT)
                     if (!HasAuraTypeWithCaster(SPELL_AURA_MOD_STALKED, target->GetGUID()))

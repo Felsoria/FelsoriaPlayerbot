@@ -6521,16 +6521,19 @@ void AuraEffect::HandleAuraEmpathy(AuraApplication const* aurApp, uint8 mode, bo
     if (!target->IsCreature())
         return;
 
-    if (!apply)
+    // FELSORIA_NPC_TOOLTIP_REFRESH_V1: refresh per-viewer flags even if another caster keeps the aura active.
+    CreatureTemplate const* ci = sObjectMgr->GetCreatureTemplate(target->GetEntry());
+    if (!ci || ci->Type != CREATURE_TYPE_BEAST)
+        return;
+
+    if (!apply && target->HasAuraType(GetAuraType()))
     {
-        // do not remove unit flag if there are more than this auraEffect of that kind on unit on unit
-        if (target->HasAuraType(GetAuraType()))
-            return;
+        target->ForceValuesUpdateAtIndex(OBJECT_FIELD_DYNAMIC_FLAGS);
+        return;
     }
 
-    CreatureTemplate const* ci = sObjectMgr->GetCreatureTemplate(target->GetEntry());
-    if (ci && ci->Type == CREATURE_TYPE_BEAST)
-        target->ApplyModUInt32Value(OBJECT_FIELD_DYNAMIC_FLAGS, UNIT_DYNFLAG_SPECIALINFO, apply);
+    target->ApplyModUInt32Value(OBJECT_FIELD_DYNAMIC_FLAGS, UNIT_DYNFLAG_SPECIALINFO, apply);
+    target->ForceValuesUpdateAtIndex(OBJECT_FIELD_DYNAMIC_FLAGS);
 }
 
 void AuraEffect::HandleAuraModFaction(AuraApplication const* aurApp, uint8 mode, bool apply) const
