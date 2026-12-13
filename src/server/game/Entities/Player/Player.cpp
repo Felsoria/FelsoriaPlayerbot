@@ -19255,6 +19255,22 @@ bool Player::MarkFelsoriaBoost100Quest(uint32 questId)
 
 bool Player::CanStartIllidariIntroduction(uint32 questId) const
 {
+    // FELSORIA_MARDUM_SPEC_QUESTS_V1
+    // Fel Secrets teaches exactly one specialization branch.
+    if (questId == 39515 || questId == 39516)
+    {
+        uint32 const expectedSpec = questId == 39515 ? 581u : 577u;
+        uint32 const oppositeQuest = questId == 39515 ? 39516u : 39515u;
+        return GetQuestRewardStatus(40051) &&
+            GetUInt32Value(PLAYER_FIELD_CURRENT_SPEC_ID) == expectedSpec &&
+            GetQuestStatus(oppositeQuest) == QUEST_STATUS_NONE &&
+            !GetQuestRewardStatus(oppositeQuest);
+    }
+
+    // The branches converge only after either teaching quest is rewarded.
+    if (questId == 39663)
+        return GetQuestRewardStatus(39515) || GetQuestRewardStatus(39516);
+
     if (questId != 39047 && questId != 39261)
         return true;
     uint32 const expected = questId == 39261 ? 40374 : 40375;
@@ -20810,6 +20826,21 @@ void Player::RemoveActiveQuest(uint32 quest_id)
     m_QuestStatus.erase(quest_id);
     m_QuestStatusSave[quest_id] = QUEST_DELETE_SAVE_TYPE;
 
+    // FELSORIA_MANNETHREL_ABANDON_REFRESH_V1: restore the living view on abandon.
+    // Rewarded players retain the death view through the normal rewarded state.
+    if (GetMapId() == 1481 && (quest_id == 39515 || quest_id == 39516))
+    {
+        ObjectGuid const viewerGuid = GetGUID();
+        AddDelayedEvent(100, [viewerGuid]()
+        {
+            Player* viewer = ObjectAccessor::FindPlayer(viewerGuid);
+            if (!viewer || !viewer->IsInWorld() || viewer->GetMapId() != 1481)
+                return;
+            if (Creature* npc = viewer->FindNearestCreature(96652, 100.0f, true))
+                npc->SendUpdateToPlayer(viewer);
+        });
+    }
+
     SetQuestUpdate(quest_id);
 
     AddDelayedEvent(100, [this, quest_id]() -> void
@@ -21717,6 +21748,129 @@ void Player::SetQuestObjectiveData(Quest const* quest, QuestObjective const* obj
 
     // Set data
     status->ObjectiveData[obj->StorageIndex] = data;
+
+    // FELSORIA_MANNETHREL_SCENE_AUDIO_V3 (extends V2): both spec quests use the same teaching objective.
+    // Existing spell 195022 awards credit and SmartAI speaks group 0. Do not duplicate either.
+    if (!isLoad && data > 0 && GetMapId() == 1481 && obj->ObjectID == 96652 &&
+        (quest->GetQuestId() == 39515 || quest->GetQuestId() == 39516))
+    {
+        uint32 const sceneQuest = quest->GetQuestId();
+        uint32 const generation = GetAnyDataContainer().GetValue<uint32>("Felsoria.Mannethrel.SceneGeneration", 0) + 1u;
+        GetAnyDataContainer().Set<uint32>("Felsoria.Mannethrel.SceneGeneration", generation);
+        GetAnyDataContainer().Set<uint32>("Felsoria.Mannethrel.ScenePending", sceneQuest);
+        ObjectGuid const viewerGuid = GetGUID();
+        // Never capture NPC/player pointers in delayed events. Re-resolve the player and NPCs.
+        auto getViewer = [viewerGuid, generation, sceneQuest]() -> Player*
+        {
+            Player* viewer = ObjectAccessor::FindPlayer(viewerGuid);
+            if (!viewer || viewer->GetAnyDataContainer().GetValue<uint32>("Felsoria.Mannethrel.SceneGeneration", 0) != generation ||
+                viewer->GetAnyDataContainer().GetValue<uint32>("Felsoria.Mannethrel.ScenePending", 0) != sceneQuest)
+                return nullptr;
+            if (!viewer->IsInWorld() || viewer->GetMapId() != 1481 ||
+                (!viewer->GetQuestRewardStatus(sceneQuest) && viewer->GetQuestObjectiveData(sceneQuest, 96652) <= 0))
+            {
+                viewer->GetAnyDataContainer().Set<uint32>("Felsoria.Mannethrel.ScenePending", 0);
+                return nullptr;
+            }
+            return viewer;
+        };
+        AddDelayedEvent(5000, [getViewer]()
+        {
+            if (Player* viewer = getViewer())
+                if (Creature* npc = viewer->FindNearestCreature(96652, 100.0f, true))
+                {
+                    WorldPackets::Chat::Chat packet;
+                    packet.Initialize(CHAT_MSG_MONSTER_YELL, LANG_UNIVERSAL, npc, viewer, "Aaaaggggghhhhh!");
+                    viewer->SendDirectMessage(packet.Write());
+                    npc->PlayDirectSound(55312, viewer);
+                }
+        });
+        AddDelayedEvent(7500, [getViewer]()
+        {
+            if (Player* viewer = getViewer())
+                if (Creature* npc = viewer->FindNearestCreature(96652, 100.0f, true))
+                {
+                    // FELSORIA_MANNETHREL_EXPLOSION_V4: cosmetic only, sent to this viewer.
+                    // 240894 is used by DarkMoonConcertBlightBoar.cpp as Cosmetic - Fel Explosion.
+                    // Never execute the spell's gameplay effects on the shared creature.
+                    uint32 const cosmeticSpell = 240894;
+                    if (SpellInfo const* info = sSpellMgr->GetSpellInfo(cosmeticSpell))
+                    {
+                        bool sent = false;
+                        if (auto const* kits = sSpellMgr->GetSpellVisualKit(cosmeticSpell))
+                            for (auto const& kit : *kits)
+                            {
+                                if (!kit.KitRecID)
+                                    continue;
+                                WorldPackets::Spells::PlaySpellVisualKit packet;
+                                packet.Unit = npc->GetGUID();
+                                packet.KitRecID = kit.KitRecID;
+                                packet.KitType = kit.KitType;
+                                packet.Duration = kit.Duration;
+                                viewer->SendDirectMessage(packet.Write());
+                                sent = true;
+                                TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "MANNETHREL_V4: cosmetic kit=%u", uint32(kit.KitRecID));
+                            }
+                        if (!sent)
+                        {
+                            uint32 visualId = info->GetSpellVisual(npc);
+                            if (!visualId)
+                                if (auto const* visuals = sSpellMgr->GetPlaySpellVisualData(cosmeticSpell))
+                                    for (auto const& entry : *visuals)
+                                        if (entry.SpellVisualID)
+                                        {
+                                            visualId = entry.SpellVisualID;
+                                            break;
+                                        }
+                            if (visualId)
+                            {
+                                WorldPackets::Spells::PlayOrphanSpellVisual packet;
+                                packet.Target = ObjectGuid::Empty;
+                                packet.SourceLocation = npc->GetPosition();
+                                packet.SourceRotation = Position(0.0f, 0.0f, npc->GetOrientation());
+                                packet.TargetLocation = npc->GetPosition();
+                                packet.SpellVisualID = visualId;
+                                packet.TravelSpeed = 0.1f;
+                                packet.SpeedAsTime = true;
+                                viewer->SendDirectMessage(packet.Write());
+                                sent = true;
+                                TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "MANNETHREL_V4: cosmetic orphan visual=%u", visualId);
+                            }
+                        }
+                        if (!sent)
+                            TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "MANNETHREL_V4: spell 240894 has no usable local visual or kit");
+                    }
+                    else
+                        TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "MANNETHREL_V4: missing cosmetic spell 240894");
+                }
+        });
+        AddDelayedEvent(8000, [getViewer]()
+        {
+            if (Player* viewer = getViewer())
+            {
+                viewer->GetAnyDataContainer().Set<uint32>("Felsoria.Mannethrel.ScenePending", 0);
+                if (Creature* npc = viewer->FindNearestCreature(96652, 100.0f, true))
+                    npc->SendUpdateToPlayer(viewer);
+            }
+        });
+        AddDelayedEvent(9500, [viewerGuid, generation, sceneQuest]()
+        {
+            Player* viewer = ObjectAccessor::FindPlayer(viewerGuid);
+            if (!viewer || !viewer->IsInWorld() || viewer->GetMapId() != 1481 ||
+                viewer->GetAnyDataContainer().GetValue<uint32>("Felsoria.Mannethrel.SceneGeneration", 0) != generation ||
+                (!viewer->GetQuestRewardStatus(sceneQuest) && viewer->GetQuestObjectiveData(sceneQuest, 96652) <= 0))
+                return;
+            if (Creature* kayn = viewer->FindNearestCreature(93127, 100.0f, true))
+            {
+                WorldPackets::Chat::Chat packet;
+                packet.Initialize(CHAT_MSG_MONSTER_SAY, LANG_UNIVERSAL, kayn, viewer, "No... Mannethrel.");
+                viewer->SendDirectMessage(packet.Write());
+                // Original Legion VO_70_Kayn_Sunfury_29 (SoundKit 55262).
+                // Send only to the player participating in this scene.
+                kayn->PlayDirectSound(55262, viewer);
+            }
+        });
+    }
     if (!isLoad && sRegionalBotChatMgr.FullReady() && status->Status==QUEST_STATUS_INCOMPLETE &&
         obj->Amount>0 && data>0 && (obj->Type==QUEST_OBJECTIVE_ITEM || obj->Type==QUEST_OBJECTIVE_MONSTER))
     {
@@ -37100,11 +37254,27 @@ void Player::CastSpellInQueue()
     spell->prepare(&targets);
 }
 
-void Player::SendSpellScene(uint32 miscValue, SpellInfo const* /*spellInfo*/, bool apply, Position* pos)
+void Player::SendSpellScene(uint32 miscValue, SpellInfo const* spellInfo, bool apply, Position* pos)
 {
     SpellScene const* spellScene = sSpellMgr->GetSpellScene(miscValue);
     if (!spellScene)
         return;
+
+    // FELSORIA_MARDUM_ARTIFACT_SCENE_GUARD_V1
+    // Artifact acquisition scenes do not belong in the DH starter map.
+    if (apply && GetMapId() == 1481 && getClass() == CLASS_DEMON_HUNTER)
+    {
+        TC_LOG_INFO(LOG_FILTER_WORLDSERVER,
+            "MARDUM_SPEC_SCENE player=%u spell=%u misc=%u package=%u spec=%u",
+            uint32(GetGUIDLow()), spellInfo ? uint32(spellInfo->Id) : 0u,
+            miscValue, uint32(spellScene->SceneScriptPackageID),
+            GetUInt32Value(PLAYER_FIELD_CURRENT_SPEC_ID));
+        if (miscValue == 1063 || (spellInfo && spellInfo->Id == 189916))
+        {
+            TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "MARDUM_SPEC_SCENE blocked premature Twinblades scene");
+            return;
+        }
+    }
 
     if (apply)
     {

@@ -350,6 +350,30 @@ CreatureTemplate::CreatureTemplate(): Entry(0), KillCredit{}, Modelid{}, QuestIt
         spell = 0;
 }
 
+namespace
+{
+    // FELSORIA_DOOM_FORTRESS_PACK_AGGRO_V3
+    bool IsDoomFortressSpiderPack(Creature const& creature)
+    {
+        if (creature.GetMapId() != 1481 ||
+            (creature.GetEntry() != 99759 && creature.GetEntry() != 97706))
+            return false;
+
+        CreatureData const* spawn = creature.GetCreatureData();
+        if (!spawn || !spawn->dbData || spawn->mapid != 1481 || spawn->areaId != 7821)
+            return false;
+
+        constexpr float clusterX = 1181.64f;
+        constexpr float clusterY = 1296.79f;
+        constexpr float clusterZ = 105.794f;
+        constexpr float clusterRadius = 25.0f;
+        float const dx = spawn->posX - clusterX;
+        float const dy = spawn->posY - clusterY;
+        float const dz = spawn->posZ - clusterZ;
+        return dx * dx + dy * dy + dz * dz <= clusterRadius * clusterRadius;
+    }
+}
+
 bool AssistDelayEvent::Execute(uint64 /*e_time*/, uint32 /*p_time*/)
 {
     if (auto victim = Unit::GetUnit(m_owner, m_victim))
@@ -361,7 +385,9 @@ bool AssistDelayEvent::Execute(uint64 /*e_time*/, uint32 /*p_time*/)
 
             if (assistant && !assistant->IsAlreadyCallAssistance() && assistant->CanAssistTo(&m_owner, victim))
             {
-                //assistant->SetNoCallAssistance(true);
+                // A spider that answers a call still fights but cannot relay the call.
+                if (IsDoomFortressSpiderPack(*assistant))
+                    assistant->SetNoCallAssistance(true);
                 assistant->CombatStart(victim);
                 if (assistant->IsAIEnabled)
                     assistant->AI()->AttackStart(victim);
@@ -2501,7 +2527,10 @@ float Creature::GetAttackDistance(Unit const* target) const
             RetDistance += 25.0f;
     }
 
-    return (RetDistance*aggroRate);
+    float const distance = RetDistance * aggroRate;
+    if (IsDoomFortressSpiderPack(*this) && target->GetCharmerOrOwnerPlayerOrPlayerItself())
+        return std::min(distance, 8.0f);
+    return distance;
 }
 
 void Creature::setDeathState(DeathState s)
@@ -3039,6 +3068,8 @@ void Creature::CallAssistance()
         SetNoCallAssistance(true);
 
         float radius = sWorld->getFloatConfig(CONFIG_CREATURE_FAMILY_ASSISTANCE_RADIUS);
+        if (IsDoomFortressSpiderPack(*this))
+            radius = std::min(radius, 4.0f);
 
         if (radius > 0.f)
         {

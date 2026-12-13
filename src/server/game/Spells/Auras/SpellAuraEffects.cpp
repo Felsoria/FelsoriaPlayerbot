@@ -6543,6 +6543,21 @@ void AuraEffect::HandleAuraModFaction(AuraApplication const* aurApp, uint8 mode,
 
     Unit* target = aurApp->GetTarget();
 
+    // FELSORIA_TYRANNA_BITE_AURA_GUARD_V4
+    // The four audited static actors use the encounter-owned faction, not aura order.
+    if (Creature* ally = target->ToCreature())
+    {
+        uint32 const entry = ally->GetEntry();
+        uint64 const spawn = ally->GetDBTableGUIDLow();
+        if (ally->GetMapId() == 1481 &&
+            ((entry == 97244 && spawn == 368849) || (entry == 97959 && spawn == 368974) ||
+             (entry == 97962 && spawn == 368975) || (entry == 98712 && spawn == 368976)))
+        {
+            ally->RestoreFaction();
+            return;
+        }
+    }
+
     if (apply)
     {
         target->setFaction(GetMiscValue());
