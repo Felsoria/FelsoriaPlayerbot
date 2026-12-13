@@ -2976,6 +2976,10 @@ void BotGroupAI::ProcessCombat(Unit* pTarget)
 			BotUtility::PlayerBotTogglePVP(me, true);
 		if (me->HasUnitState(UNIT_STATE_CASTING))
 			return;
+		if (me->GetMapId() == 1481 && pTarget->ToCreature() && me->IsMounted() &&
+			!me->IsFlying() && !me->isInFlight() && !me->GetTransport() && !me->GetVehicleBase() &&
+			!me->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR))
+			me->RemoveAurasByType(SPELL_AURA_MOUNTED);
 		if (m_IsRangeBot)
 		{
 			if (!SuppressDungeonTankFlee() && NeedFlee())

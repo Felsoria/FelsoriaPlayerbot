@@ -187,9 +187,18 @@ void BotFieldAI::UpdateAI(uint32 diff)
             m_UseFood.ClearFoodState();
             Dismount();
         }
-        bool const combatPriority = humanAssist || me->isInCombat() ||
-            (worldEnemy && worldEnemy->ToPlayer()) ||
-            (me->GetSelectedUnit() && me->GetSelectedUnit()->ToPlayer());
+        Unit* selected = me->GetSelectedUnit();
+        bool const mardumCreature = me->GetMapId() == 1481 && selected && selected->ToCreature() &&
+            me->GetDistance(selected) < BOTAI_SEARCH_RANGE && me->IsWithinLOSInMap(selected);
+        if (mardumCreature && me->IsMounted() && !me->IsFlying() && !me->isInFlight() &&
+            !me->GetTransport() && !me->GetVehicleBase() &&
+            !me->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR))
+        {
+            m_UseFood.ClearFoodState();
+            me->RemoveAurasByType(SPELL_AURA_MOUNTED);
+        }
+        bool const combatPriority = humanAssist || me->isInCombat() || mardumCreature ||
+            (worldEnemy && worldEnemy->ToPlayer()) || (selected && selected->ToPlayer());
 		if (!combatPriority && !m_CruxMovement.HasCruxMovement() && NonCombatProcess())
 		{
 			m_RecoveryMaintenance = true;

@@ -857,6 +857,14 @@ bool Unit::HasCrowdControlAura(Unit* excludeCasterChannel) const
             || HasCrowdControlAuraType(SPELL_AURA_TRANSFORM, excludeAura)*/);
 }
 
+// Defined with the existing Queen's Bite health guard below.
+static bool FelsoriaTyrannaBiteHealthLocked(Unit* unit);
+
+static uint32 ScaleFelsoriaTyrannaAllyDamage(uint32 damage)
+{
+    return std::min<uint32>(damage / 5, 10000u);
+}
+
 void Unit::DealDamageMods(Unit* victim, uint32 &damage, uint32* absorb, SpellInfo const* spellProto, bool addMythicMod)
 {
     if (!victim || !victim->isAlive() || victim->HasUnitState(UNIT_STATE_IN_FLIGHT) || (victim->IsCreature() && victim->ToCreature()->IsInEvadeMode()))
@@ -871,6 +879,26 @@ void Unit::DealDamageMods(Unit* victim, uint32 &damage, uint32* absorb, SpellInf
             damage *= GetTotalAuraMultiplier(SPELL_AURA_PET_DAMAGE_MULTI);
 
         damage = GetDamageFromLevelScale(victim, damage);
+
+        // FELSORIA_TYRANNA_ALLY_DAMAGE_V1
+        // Only the four Fel Hammer encounter spawns, while faction-changed.
+        // Leave friendly damage against Tyranna and normal player spells alone.
+        if (spellProto && damage && victim->IsPlayer() && GetMapId() == 1481 &&
+            victim->GetMapId() == 1481 && getFaction() != 2843)
+        {
+            if (Creature const* ally = ToCreature())
+            {
+                uint32 const entry = ally->GetEntry();
+                uint64 const spawn = ally->GetDBTableGUIDLow();
+                if ((entry == 97244 && spawn == 368849) ||
+                    (entry == 97959 && spawn == 368974) ||
+                    (entry == 97962 && spawn == 368975) ||
+                    (entry == 98712 && spawn == 368976))
+                {
+                    damage = ScaleFelsoriaTyrannaAllyDamage(damage);
+                }
+            }
+        }
 
         //Challenge Mythic+
         if (spellProto && spellProto->ClassOptions.SpellClassSet == SPELLFAMILY_GENERIC && victim->IsPlayer())
@@ -2445,6 +2473,14 @@ void Unit::CalculateMeleeDamage(Unit* victim, uint32 damage, CalcDamageInfo* dam
     resilienceReduction = damageInfo->damage - resilienceReduction;
     damageInfo->damage      -= resilienceReduction;
     damageInfo->cleanDamage += resilienceReduction;
+
+    // FELSORIA_TYRANNA_ALLY_MELEE: scale the hostile ally swing before it consumes a shield.
+    if (damageInfo->damage && victim->IsPlayer() && GetMapId() == 1481 && getFaction() == 954 &&
+        FelsoriaTyrannaBiteHealthLocked(this))
+    {
+        damageInfo->damage = ScaleFelsoriaTyrannaAllyDamage(damageInfo->damage);
+        damageInfo->damageBeforeHit = ScaleFelsoriaTyrannaAllyDamage(damageInfo->damageBeforeHit);
+    }
 
     if (victim->getClass() == CLASS_MONK)
         damageInfo->damage = victim->CalcStaggerDamage(damageInfo->damage, SpellSchoolMask(damageInfo->damageSchoolMask));
@@ -15214,8 +15250,35 @@ bool Unit::_IsValidAssistTarget(Unit const* target, SpellInfo const* bySpell) co
     return true;
 }
 
+// FELSORIA_TYRANNA_BITE_HEALTH_LOCK_V5
+// During an active Queen's Bite, the selected encounter actor must not heal
+// back to full health through regeneration, evade, or a full-health reset.
+// Once the V4 owner releases the actor (or the encounter ends), normal HP rules resume.
+static bool FelsoriaTyrannaBiteHealthLocked(Unit* unit)
+{
+    Creature* ally = unit->ToCreature();
+    if (!ally || !ally->IsInWorld() || !ally->isAlive() || ally->GetMapId() != 1481)
+        return false;
+
+    uint32 const entry = ally->GetEntry();
+    uint64 const spawn = ally->GetDBTableGUIDLow();
+    if (!((entry == 97244 && spawn == 368849) || (entry == 97959 && spawn == 368974) ||
+          (entry == 97962 && spawn == 368975) || (entry == 98712 && spawn == 368976)))
+        return false;
+
+    if (ally->GetAnyDataContainer().GetValue<uint32>("Felsoria.Tyranna.ActiveBiteFaction", 0) != 954)
+        return false;
+
+    Creature* boss = ally->FindNearestCreature(93802, 60.0f, true);
+    return boss && boss->GetDBTableGUIDLow() == 368701 && boss->isInCombat() && ally->InSamePhase(boss);
+}
+
 int64 Unit::ModifyHealth(int64 dVal, Unit* victim /*= NULL*/, uint32 spellId /*= 0*/)
 {
+    // A positive ModifyHealth must report zero actual healing during the bite.
+    if (dVal > 0 && FelsoriaTyrannaBiteHealthLocked(this))
+        return 0;
+
     int64 gain = 0;
 
     if (dVal == 0)
@@ -17094,6 +17157,17 @@ void Unit::SetHealth(uint64 val, uint32 spellId)
     }
 
     uint64 oldHealth = GetHealth();
+
+    // Also cover direct HP writes (e.g. SetFullHealth on evade), which bypass ModifyHealth.
+    // Never block damage, death or normal healing after the bite is released.
+    if (oldHealth && val > oldHealth && FelsoriaTyrannaBiteHealthLocked(this))
+    {
+        if (val == GetMaxHealth())
+            TC_LOG_INFO(LOG_FILTER_WORLDSERVER,
+                "MARDUM_TYRANNA_V5 blocked full heal entry=%u hp=%.1f spell=%u",
+                GetEntry(), GetHealthPct(), spellId);
+        return;
+    }
 
     SetUInt64Value(UNIT_FIELD_HEALTH, val);
 
@@ -23083,6 +23157,32 @@ void Unit::RemoveCharmedBy(Unit* charmer)
 
 void Unit::RestoreFaction()
 {
+    // FELSORIA_TYRANNA_BITE_FACTION_OWNER_V4
+    if (Creature* ally = ToCreature())
+    {
+        uint32 const entry = ally->GetEntry();
+        uint64 const spawn = ally->GetDBTableGUIDLow();
+        if (ally->GetMapId() == 1481 &&
+            ((entry == 97244 && spawn == 368849) || (entry == 97959 && spawn == 368974) ||
+             (entry == 97962 && spawn == 368975) || (entry == 98712 && spawn == 368976)))
+        {
+            char const* const key = "Felsoria.Tyranna.ActiveBiteFaction";
+            uint32 const faction = GetAnyDataContainer().GetValue<uint32>(key, 0);
+            if (faction == 954 && ally->isAlive() && ally->IsInWorld())
+            {
+                Creature* boss = ally->FindNearestCreature(93802, 60.0f, true);
+                if (boss && boss->GetDBTableGUIDLow() == 368701 && boss->isInCombat() &&
+                    ally->InSamePhase(boss))
+                {
+                    if (getFaction() != faction)
+                        setFaction(faction);
+                    return;
+                }
+            }
+            if (faction)
+                GetAnyDataContainer().Remove(key);
+        }
+    }
     if (IsPlayer())
     {
         if (HasAuraType(SPELL_AURA_MOD_FACTION))
@@ -25540,6 +25640,14 @@ void Unit::BuildValuesUpdate(uint8 updateType, ByteBuffer* data, Player* target)
     bool personalSacrifice = sacrificeBit && (sacrificeMask & sacrificeBit) &&
         (target->GetQuestRewardStatus(sacrificeQuest) ||
          target->GetQuestObjectiveData(sacrificeQuest, creature->GetEntry()));
+    // FELSORIA_MANNETHREL_PERSONAL_VIEW_V1: both training branches share this NPC.
+    // Only the viewer who has received the training objective sees a dead NPC.
+    bool const mannethrelView = creature && GetMapId() == 1481 && creature->GetEntry() == 96652;
+    // FELSORIA_MANNETHREL_SCENE_VIEW_V2: keep the original NPC alive for this viewer until the scene ends.
+    bool const personalMannethrel = mannethrelView &&
+        !target->GetAnyDataContainer().GetValue<uint32>("Felsoria.Mannethrel.ScenePending", 0) &&
+        (target->GetQuestRewardStatus(39515) || target->GetQuestRewardStatus(39516) ||
+         target->GetQuestObjectiveData(39515, 96652) > 0 || target->GetQuestObjectiveData(39516, 96652) > 0);
     auto personalSacrificeField = [](uint16 index) -> bool
     {
         return index == UNIT_FIELD_HEALTH || index == UNIT_FIELD_HEALTH + 1 ||
@@ -25554,7 +25662,7 @@ void Unit::BuildValuesUpdate(uint8 updateType, ByteBuffer* data, Player* target)
 
     for (uint16 index = 0; index < valCount; ++index)
     {
-        if ((personalSacrifice && personalSacrificeField(index)) || _fieldNotifyFlags & flags[index] ||
+        if (((personalSacrifice || mannethrelView) && personalSacrificeField(index)) || _fieldNotifyFlags & flags[index] ||
             ((flags[index] & visibleFlag) & UF_FLAG_SPECIAL_INFO) ||
             ((updateType == UPDATETYPE_VALUES ? _changesMask[index] : m_uint32Values[index]) && (flags[index] & visibleFlag)) ||
             (index == UNIT_FIELD_AURA_STATE && HasFlag(UNIT_FIELD_AURA_STATE, PER_CASTER_AURA_STATE_MASK)) ||
@@ -25577,7 +25685,7 @@ void Unit::BuildValuesUpdate(uint8 updateType, ByteBuffer* data, Player* target)
                 }
             }
 
-            if (personalSacrifice && personalSacrificeField(index))
+            if ((personalSacrifice || personalMannethrel) && personalSacrificeField(index))
             {
                 uint32 value = m_uint32Values[index];
                 if (index == UNIT_FIELD_HEALTH || index == UNIT_FIELD_HEALTH + 1 ||

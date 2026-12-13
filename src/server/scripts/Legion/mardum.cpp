@@ -1,3 +1,7 @@
+#include <cctype>
+#include "MoveSplineInit.h"
+#include "WaypointManager.h"
+#include "ObjectMgr.h"
 #include "ObjectAccessor.h"
 #include <iterator>
 #include "SpellPackets.h"
@@ -25,6 +29,214 @@
 #include "CollectionMgr.h"
 #include "PhaseMgr.h"
 
+namespace
+{
+    constexpr uint32 DoomFortressMap = 1481;
+    constexpr uint32 CaptiveGaardoun = 97459;
+    constexpr uint64 CaptiveGaardounSpawn = 368265;
+    constexpr uint32 KingVoras = 97059;
+    constexpr uint64 KingVorasSpawn = 368978;
+    constexpr uint32 FreeGaardoun = 191481;
+    constexpr uint32 GaardounBattleShout = 198258;
+    constexpr uint8 GaardounAftermath = 4;
+    constexpr float VorasEncounterRange = 55.0f;
+    constexpr uint32 VorasCheckInterval = 1000;
+}
+
+struct mardum_captive_gaardounAI : public ScriptedAI
+{
+    explicit mardum_captive_gaardounAI(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        if (Creature* voras = GetVoras())
+            StopFixate(*voras);
+
+        _vorasGuid.Clear();
+        _victory = false;
+        _checkTimer = VorasCheckInterval;
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+    }
+
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+
+    void AttackStart(Unit* target) override
+    {
+        if (target && target->GetGUID() == _vorasGuid)
+            me->Attack(target, true);
+    }
+
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
+    {
+        Player* player = caster->ToPlayer();
+        if (spell->Id != FreeGaardoun || !player || !_vorasGuid.IsEmpty() ||
+            !me->isAlive() || !me->HasFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK))
+            return;
+
+        Creature* voras = me->FindNearestCreature(KingVoras, VorasEncounterRange, true);
+        if (!voras)
+            voras = me->FindNearestCreature(KingVoras, VorasEncounterRange, false);
+
+        if (!voras || voras->GetDBTableGUIDLow() != KingVorasSpawn || !player->InSamePhase(voras))
+            return;
+
+        if (!voras->isAlive())
+        {
+            _vorasGuid = voras->GetGUID();
+            FinishEncounter();
+            return;
+        }
+
+        if (voras->IsInEvadeMode() || !voras->IsAIEnabled)
+            return;
+
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        if (!voras->IsValidAttackTarget(me))
+        {
+            Reset();
+            return;
+        }
+
+        _vorasGuid = voras->GetGUID();
+        _vorasReactState = voras->GetReactState();
+        me->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        // Keep Voras's SmartAI spells and the players' threat while he attacks Gaardoun.
+        FocusVoras(*voras);
+        if (voras->getVictim() != me)
+        {
+            Reset();
+            return;
+        }
+
+        voras->AddThreat(player, 1.0f);
+        AttackStart(voras);
+        me->CastSpell(me, GaardounBattleShout, true);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_vorasGuid.IsEmpty())
+            return;
+
+        if (_checkTimer > diff)
+        {
+            _checkTimer -= diff;
+            DoMeleeAttackIfReady();
+            return;
+        }
+        _checkTimer = VorasCheckInterval;
+
+        Creature* voras = GetVoras();
+        if (_victory)
+        {
+            // Gaardoun stays freed until the encounter respawns.
+            if (voras && voras->isAlive())
+                Reset();
+            return;
+        }
+
+        if (voras && !voras->isAlive())
+        {
+            StopFixate(*voras);
+            FinishEncounter();
+            return;
+        }
+
+        bool playersRemain = voras && HasEncounterPlayer(*voras);
+        if (!playersRemain || !voras->isInCombat() || voras->IsInEvadeMode() ||
+            !voras->IsWithinDistInMap(me, VorasEncounterRange))
+        {
+            if (voras)
+            {
+                StopFixate(*voras);
+                if (!playersRemain && voras->IsAIEnabled && voras->isInCombat())
+                    voras->AI()->EnterEvadeMode();
+            }
+            me->CombatStop(true);
+            me->DeleteThreatList();
+            me->SetFullHealth();
+            Reset();
+            return;
+        }
+
+        if (voras->IsAIEnabled && voras->getVictim() != me)
+            FocusVoras(*voras);
+
+        DoMeleeAttackIfReady();
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        if (Creature* voras = GetVoras())
+            StopFixate(*voras);
+    }
+
+private:
+    void FinishEncounter()
+    {
+        _victory = true;
+        me->CombatStop(true);
+        me->DeleteThreatList();
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        me->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        Talk(GaardounAftermath);
+    }
+
+    Creature* GetVoras() const
+    {
+        return _vorasGuid.IsEmpty() ? nullptr : ObjectAccessor::GetCreature(*me, _vorasGuid);
+    }
+
+    void FocusVoras(Creature& voras)
+    {
+        if (!voras.IsValidAttackTarget(me))
+            return;
+
+        voras.AI()->AttackStart(me);
+        if (voras.getVictim() == me)
+            voras.SetReactState(REACT_PASSIVE);
+    }
+
+    void StopFixate(Creature& voras) const
+    {
+        if (!_victory && voras.HasReactState(REACT_PASSIVE))
+            voras.SetReactState(_vorasReactState);
+    }
+
+    static bool HasEncounterPlayer(Creature& voras)
+    {
+        auto const& threat = voras.getThreatManager().getThreatList();
+        return std::any_of(threat.begin(), threat.end(), [&voras](HostileReference* reference)
+        {
+            Unit* target = reference->getTarget();
+            Player* player = target ? target->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+            return player && player->isAlive() && voras.IsWithinDistInMap(player, VorasEncounterRange);
+        });
+    }
+
+    ObjectGuid _vorasGuid;
+    ReactStates _vorasReactState = REACT_AGGRESSIVE;
+    uint32 _checkTimer = VorasCheckInterval;
+    bool _victory = false;
+};
+
+class npc_mardum_captive_gaardoun : public CreatureScript
+{
+public:
+    npc_mardum_captive_gaardoun() : CreatureScript("npc_mardum_captive_gaardoun") { }
+
+    CreatureAI* GetAI(Creature* creature) const override
+    {
+        if (creature->GetMapId() != DoomFortressMap || creature->GetEntry() != CaptiveGaardoun ||
+            creature->GetDBTableGUIDLow() != CaptiveGaardounSpawn)
+            return nullptr;
+
+        return new mardum_captive_gaardounAI(creature);
+    }
+};
+
 class sceneTrigger_dh_init : public SceneTriggerScript
 {
 public:
@@ -44,6 +256,185 @@ public:
         }
         return true;
     }
+};
+
+namespace MardumDemonHunterRescue
+{
+    enum : uint32
+    {
+        MapMardum = 1481,
+        QuestTheirNumbersAreLegion = 38819,
+        CreditInjuredDemonHunter = 97395,
+        SpellWounded = 192264,
+        WoundedHealthPct = 25
+    };
+
+    bool IsRescueSpawn(Creature const* creature)
+    {
+        if (!creature || creature->GetMapId() != MapMardum)
+            return false;
+
+        switch (creature->GetEntry())
+        {
+            case 100543:
+            case 100545:
+            case 100548:
+            case 100549:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    bool IsAwaitingRescue(Creature const* creature)
+    {
+        return IsRescueSpawn(creature) && creature->isAlive() &&
+            creature->HasFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+    }
+
+    char const* GetRescueBlock(Player const* player, Creature const* creature)
+    {
+        if (!IsRescueSpawn(creature))
+            return "unexpected-target";
+        if (!IsAwaitingRescue(creature))
+            return "dead-or-already-rescued";
+        if (!creature->HasAura(SpellWounded))
+            return "missing-wounded-aura";
+        if (!player || !player->isAlive() || !player->IsInMap(creature) || !player->InSamePhase(creature))
+            return "player-unavailable-or-wrong-phase";
+        if (player->GetQuestStatus(QuestTheirNumbersAreLegion) != QUEST_STATUS_INCOMPLETE)
+            return "quest-not-in-progress";
+        return nullptr;
+    }
+}
+
+class npc_mardum_injured_demon_hunter : public CreatureScript
+{
+public:
+    npc_mardum_injured_demon_hunter() : CreatureScript("npc_mardum_injured_demon_hunter") { }
+
+    struct AI : public ScriptedAI
+    {
+        AI(Creature* creature) : ScriptedAI(creature) { }
+
+        void Reset() override
+        {
+            if (!MardumDemonHunterRescue::IsAwaitingRescue(me))
+                return;
+
+            me->SetReactState(REACT_PASSIVE);
+            me->setRegeneratingHealth(false);
+            me->SetHealth(GetWoundedHealth());
+            me->SetStandState(UNIT_STAND_STATE_KNEEL);
+            RestoreWoundedAura();
+        }
+
+        void HealReceived(Unit* /*healer*/, uint32& amount) override
+        {
+            if (!MardumDemonHunterRescue::IsAwaitingRescue(me))
+                return;
+
+            uint64 const health = me->GetHealth();
+            uint64 const limit = GetWoundedHealth();
+            amount = health < limit ? uint32(std::min<uint64>(amount, limit - health)) : 0;
+        }
+
+        void UpdateAI(uint32 diff) override
+        {
+            if (MardumDemonHunterRescue::IsAwaitingRescue(me))
+            {
+                // Direct health changes can bypass HealReceived.
+                uint64 const limit = GetWoundedHealth();
+                if (me->GetHealth() > limit)
+                    me->SetHealth(limit);
+                RestoreWoundedAura();
+            }
+
+            ScriptedAI::UpdateAI(diff);
+        }
+
+    private:
+        uint64 GetWoundedHealth() const
+        {
+            return std::max<uint64>(1, me->CountPctFromMaxHealth(MardumDemonHunterRescue::WoundedHealthPct));
+        }
+
+        void RestoreWoundedAura()
+        {
+            if (!me->HasAura(MardumDemonHunterRescue::SpellWounded))
+                me->AddAura(MardumDemonHunterRescue::SpellWounded, me);
+        }
+    };
+
+    CreatureAI* GetAI(Creature* creature) const override { return new AI(creature); }
+};
+
+// 192262: finish the rescue when the spell-click channel expires.
+class spell_mardum_rescue_demon_hunter : public SpellScriptLoader
+{
+public:
+    spell_mardum_rescue_demon_hunter() : SpellScriptLoader("spell_mardum_rescue_demon_hunter") { }
+
+    class RescueSpell : public SpellScript
+    {
+        PrepareSpellScript(RescueSpell);
+
+        SpellCastResult CheckRescue()
+        {
+            Unit* target = GetExplTargetUnit();
+            Creature* creature = target ? target->ToCreature() : nullptr;
+            Player* player = GetCaster()->ToPlayer();
+            if (char const* reason = MardumDemonHunterRescue::GetRescueBlock(player, creature))
+            {
+                TC_LOG_INFO(LOG_FILTER_WORLDSERVER,
+                    "MARDUM_RESCUE rejected reason=%s entry=%u spawn=%u hp=%.1f quest=%u",
+                    reason, target ? target->GetEntry() : 0, creature ? uint32(creature->GetDBTableGUIDLow()) : 0,
+                    target ? target->GetHealthPct() : 0.0f,
+                    player ? uint32(player->GetQuestStatus(MardumDemonHunterRescue::QuestTheirNumbersAreLegion)) : 0);
+                return SPELL_FAILED_BAD_TARGETS;
+            }
+            return SPELL_CAST_OK;
+        }
+
+        void Register() override { OnCheckCast += SpellCheckCastFn(RescueSpell::CheckRescue); }
+    };
+
+    class RescueAura : public AuraScript
+    {
+        PrepareAuraScript(RescueAura);
+
+        void FinishRescue(AuraEffect const* /*effect*/, AuraEffectHandleModes /*mode*/)
+        {
+            if (GetTargetApplication()->GetRemoveMode() != AURA_REMOVE_BY_EXPIRE)
+                return;
+
+            Unit* caster = GetCaster();
+            Player* player = caster ? caster->ToPlayer() : nullptr;
+            Creature* creature = GetTarget()->ToCreature();
+            if (char const* reason = MardumDemonHunterRescue::GetRescueBlock(player, creature))
+            {
+                TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "MARDUM_RESCUE channel ended without credit reason=%s", reason);
+                return;
+            }
+
+            creature->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+            creature->RemoveAurasDueToSpell(MardumDemonHunterRescue::SpellWounded);
+            creature->SetStandState(UNIT_STAND_STATE_STAND);
+            creature->SetFullHealth();
+            player->KilledMonsterCredit(MardumDemonHunterRescue::CreditInjuredDemonHunter);
+            TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "MARDUM_RESCUE channel completed entry=%u spawn=%u",
+                creature->GetEntry(), uint32(creature->GetDBTableGUIDLow()));
+            creature->DespawnOrUnsummon(5000);
+        }
+
+        void Register() override
+        {
+            AfterEffectRemove += AuraEffectRemoveFn(RescueAura::FinishRescue, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+        }
+    };
+
+    SpellScript* GetSpellScript() const override { return new RescueSpell(); }
+    AuraScript* GetAuraScript() const override { return new RescueAura(); }
 };
 
 // 244898
@@ -2330,6 +2721,99 @@ public:
     };
 };
 
+// FELSORIA_TYRANNA_QUEENS_BITE_V4
+namespace
+{
+    constexpr float TyrannaAllyRange = 60.0f;
+    constexpr uint32 TyrannaBiteRecoveryMs = 45000;
+    uint32 const TyrannaAllyEntries[] = {97244, 97959, 97962, 98712};
+    constexpr uint32 TyrannaAllyFaction = 2843; // verified for all four local templates
+    constexpr uint32 TyrannaHostileFaction = 954; // verified Tyranna template faction
+    char const* const TyrannaBiteFactionKey = "Felsoria.Tyranna.ActiveBiteFaction";
+
+    bool IsTyrannaAlly(Unit* unit)
+    {
+        Creature* ally = unit ? unit->ToCreature() : nullptr;
+        if (!ally || ally->GetMapId() != 1481)
+            return false;
+        switch (ally->GetEntry())
+        {
+            case 97244: return ally->GetDBTableGUIDLow() == 368849;
+            case 97959: return ally->GetDBTableGUIDLow() == 368974;
+            case 97962: return ally->GetDBTableGUIDLow() == 368975;
+            case 98712: return ally->GetDBTableGUIDLow() == 368976;
+            default: return false;
+        }
+    }
+
+    bool HasTyrannaTransformation(Unit const* unit)
+    {
+        return unit && (unit->HasAura(197505) || unit->HasAura(197598));
+    }
+
+    std::list<Creature*> FindTyrannaAllies(Creature* center)
+    {
+        std::list<Creature*> allies;
+        if (!center || !center->IsInWorld() || center->GetMapId() != 1481)
+            return allies;
+        for (uint32 entry : TyrannaAllyEntries)
+        {
+            std::list<Creature*> nearby;
+            GetCreatureListWithEntryInGrid(nearby, center, entry, TyrannaAllyRange);
+            for (Creature* ally : nearby)
+                if (IsTyrannaAlly(ally) && center->InSamePhase(ally))
+                    allies.push_back(ally);
+        }
+        return allies;
+    }
+
+    void RestoreTyrannaAlly(Creature* ally)
+    {
+        if (!IsTyrannaAlly(ally) || !ally->isAlive() || HasTyrannaTransformation(ally))
+            return;
+
+        // The native faction aura restores the template faction. Repair it explicitly
+        // only if no other faction-changing aura remains. Never hardcode a faction.
+        if (!ally->HasAuraType(SPELL_AURA_MOD_FACTION))
+            ally->RestoreFaction();
+        ally->CombatStop(true);
+        ally->DeleteThreatList();
+
+        // Clear only the reciprocal threat between the four encounter allies.
+        // Do not wipe the boss's threat or the players' unrelated combat.
+        for (Creature* other : FindTyrannaAllies(ally))
+            if (other != ally && other->isAlive())
+            {
+                if (other->getVictim() == ally)
+                    other->AttackStop();
+                other->DeleteFromThreatList(ally);
+            }
+    }
+
+    bool NeedsTyrannaAllyRepair(Creature* ally)
+    {
+        return IsTyrannaAlly(ally) &&
+            (ally->GetAnyDataContainer().GetValue<uint32>(TyrannaBiteFactionKey, 0) != 0 ||
+             (ally->isAlive() && (HasTyrannaTransformation(ally) || ally->getFaction() != TyrannaAllyFaction ||
+              ally->HasAuraType(SPELL_AURA_MOD_FACTION))));
+    }
+
+    void RepairTyrannaAlly(Creature* ally)
+    {
+        if (!NeedsTyrannaAllyRepair(ally))
+            return;
+        // Release ownership BEFORE removing any aura: native removal may restore faction.
+        ally->GetAnyDataContainer().Remove(TyrannaBiteFactionKey);
+        if (!ally->isAlive())
+            return;
+        ally->RemoveAurasDueToSpell(197505);
+        ally->RemoveAurasDueToSpell(197598);
+        if (ally->HasAuraType(SPELL_AURA_MOD_FACTION))
+            ally->RemoveAurasByType(SPELL_AURA_MOD_FACTION);
+        RestoreTyrannaAlly(ally);
+    }
+}
+
 //93802 tyranna
 class npc_q38728_tyranna : public CreatureScript
 {
@@ -2350,6 +2834,38 @@ public:
         SummonList summons;
         uint32 count;
         std::unordered_set<uint32> currentPlayers;
+        ObjectGuid biteTargetGuid;
+        uint32 biteRemaining = 0;
+        bool biteVisualRetried = false;
+        bool biteFactionRepaired = false;
+        uint32 biteAuditTimer = 0;
+
+        void ReconcileBiteAllies()
+        {
+            if (me->GetMapId() != 1481 || me->GetDBTableGUIDLow() != 368701)
+                return;
+            for (Creature* ally : FindTyrannaAllies(me))
+            {
+                if (ally->GetGUID() == biteTargetGuid || !NeedsTyrannaAllyRepair(ally))
+                    continue;
+                TC_LOG_ERROR(LOG_FILTER_WORLDSERVER,
+                    "MARDUM_TYRANNA_V4 unauthorized entry=%u faction=%u aura197505=%u aura197598=%u factionAura=%u",
+                    ally->GetEntry(), ally->getFaction(), uint32(ally->HasAura(197505)),
+                    uint32(ally->HasAura(197598)), uint32(ally->HasAuraType(SPELL_AURA_MOD_FACTION)));
+                RepairTyrannaAlly(ally);
+                if (me->isAlive() && me->isInCombat() && ally->IsAIEnabled && ally->IsValidAttackTarget(me))
+                    ally->AI()->AttackStart(me);
+            }
+        }
+
+        void TraceBiteAllies(char const* stage)
+        {
+            for (Creature* ally : FindTyrannaAllies(me))
+                TC_LOG_INFO(LOG_FILTER_WORLDSERVER,
+                    "MARDUM_TYRANNA_V4 %s entry=%u faction=%u selected=%u aura197505=%u aura197598=%u",
+                    stage, ally->GetEntry(), ally->getFaction(), uint32(ally->GetGUID() == biteTargetGuid),
+                    uint32(ally->HasAura(197505)), uint32(ally->HasAura(197598)));
+        }
 
         npc_q38728_tyrannaAI(Creature* creature) : ScriptedAI(creature), healthPct(0), summons(me), count(0)
         {
@@ -2366,8 +2882,152 @@ public:
             
         };
         
+        void FinishBite(bool resumeFight, char const* reason)
+        {
+            ObjectGuid const oldTarget = biteTargetGuid;
+            // Clear ownership first, so aura removal cannot compete with the encounter state.
+            biteTargetGuid.Clear();
+            biteRemaining = 0;
+            biteVisualRetried = false;
+            biteFactionRepaired = false;
+            if (oldTarget.IsEmpty())
+                return;
+            if (Creature* ally = ObjectAccessor::GetCreature(*me, oldTarget))
+            {
+                RepairTyrannaAlly(ally);
+                if (resumeFight && me->isAlive() && me->isInCombat() && ally->isAlive() &&
+                    ally->IsAIEnabled && ally->IsValidAttackTarget(me))
+                    ally->AI()->AttackStart(me);
+                TC_LOG_INFO(LOG_FILTER_WORLDSERVER,
+                    "MARDUM_TYRANNA_V4 released entry=%u reason=%s faction=%u hp=%.1f",
+                    ally->GetEntry(), reason, ally->getFaction(), ally->GetHealthPct());
+            }
+        }
+
+        void ClearBite()
+        {
+            FinishBite(false, "reset-or-death");
+            me->RemoveAurasDueToSpell(SPELL_QUEENS_BITE);
+            me->RemoveAurasDueToSpell(197493);
+            biteAuditTimer = 0;
+            for (Creature* ally : FindTyrannaAllies(me))
+                RepairTyrannaAlly(ally);
+        }
+
+        void UpdateBite(uint32 diff)
+        {
+            if (biteTargetGuid.IsEmpty())
+                return;
+            Creature* ally = ObjectAccessor::GetCreature(*me, biteTargetGuid);
+            if (!ally || !ally->isAlive() || !me->isAlive() || !me->isInCombat() ||
+                !me->InSamePhase(ally) || !me->IsWithinDistInMap(ally, TyrannaAllyRange))
+            {
+                FinishBite(false, "encounter-ended");
+                return;
+            }
+            if (ally->GetHealthPct() <= 50.0f || diff >= biteRemaining)
+            {
+                FinishBite(true, ally->GetHealthPct() <= 50.0f ? "health" : "timeout");
+                return;
+            }
+            biteRemaining -= diff;
+
+            // The aura is presentation; faction is owned by this encounter until FinishBite.
+            // A disappearing aura must not repeatedly restart the hostile/friendly transition.
+            if (!HasTyrannaTransformation(ally))
+            {
+                if (biteVisualRetried)
+                {
+                    FinishBite(true, "visual-lost-again");
+                    return;
+                }
+                biteVisualRetried = true;
+                uint32 const spell = (ally->GetEntry() == 97244 || ally->GetEntry() == 97959) ? 197505 : 197598;
+                ally->AddAura(spell, ally);
+                TC_LOG_INFO(LOG_FILTER_WORLDSERVER,
+                    "MARDUM_TYRANNA_V4 visual recovered entry=%u applied=%u",
+                    ally->GetEntry(), uint32(HasTyrannaTransformation(ally)));
+                if (!HasTyrannaTransformation(ally))
+                {
+                    FinishBite(true, "visual-reapply-failed");
+                    return;
+                }
+            }
+            if (ally->getFaction() != TyrannaHostileFaction)
+            {
+                TC_LOG_ERROR(LOG_FILTER_WORLDSERVER,
+                    "MARDUM_TYRANNA_V4 unexpected faction entry=%u faction=%u",
+                    ally->GetEntry(), ally->getFaction());
+                if (biteFactionRepaired)
+                {
+                    FinishBite(true, "faction-changed-again");
+                    return;
+                }
+                biteFactionRepaired = true;
+                ally->RestoreFaction();
+                if (ally->getFaction() != TyrannaHostileFaction)
+                    FinishBite(true, "faction-lock-lost");
+            }
+        }
+
+        void StartBite(Creature* ally)
+        {
+            if (!IsTyrannaAlly(ally) || !ally->isAlive() || !me->isInCombat() ||
+                me->GetMapId() != 1481 || me->GetDBTableGUIDLow() != 368701 ||
+                me->getFaction() != TyrannaHostileFaction || !biteTargetGuid.IsEmpty())
+                return;
+
+            // Leave the previous friendly combat relationship before changing faction.
+            ally->CombatStop(true);
+            ally->DeleteThreatList();
+            if (me->getVictim() == ally)
+                me->AttackStop();
+            me->DeleteFromThreatList(ally);
+            for (Creature* other : FindTyrannaAllies(me))
+                if (other != ally && other->isAlive())
+                    other->DeleteFromThreatList(ally);
+
+            if (!me->isInCombat())
+                return;
+            biteTargetGuid = ally->GetGUID();
+            biteRemaining = TyrannaBiteRecoveryMs;
+            biteVisualRetried = false;
+            biteFactionRepaired = false;
+            ally->GetAnyDataContainer().Set<uint32>(TyrannaBiteFactionKey, TyrannaHostileFaction);
+            uint32 const spell = (ally->GetEntry() == 97244 || ally->GetEntry() == 97959) ? 197505 : 197598;
+            ally->AddAura(spell, ally);
+            ally->RestoreFaction();
+            if (!HasTyrannaTransformation(ally) || ally->getFaction() != TyrannaHostileFaction)
+            {
+                FinishBite(true, "apply-failed");
+                return;
+            }
+            Talk(0);
+            // Re-engage a valid player already on the boss's threat list, if present.
+            Unit* newTarget = nullptr;
+            for (HostileReference* reference : me->getThreatManager().getThreatList())
+            {
+                Unit* target = reference->getTarget();
+                Player* player = target ? target->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+                if (player && player->isAlive() && ally->InSamePhase(player) &&
+                    ally->IsWithinDistInMap(player, TyrannaAllyRange) && ally->IsValidAttackTarget(player))
+                {
+                    newTarget = player;
+                    break;
+                }
+            }
+            if (newTarget && ally->IsAIEnabled)
+                ally->AI()->AttackStart(newTarget);
+            TC_LOG_INFO(LOG_FILTER_WORLDSERVER,
+                "MARDUM_TYRANNA_V4 selected entry=%u spell=%u faction=%u hp=%.1f",
+                ally->GetEntry(), spell, ally->getFaction(), ally->GetHealthPct());
+            ReconcileBiteAllies();
+            TraceBiteAllies("after-bite");
+        }
+
         void Reset() override
         {
+            ClearBite();
             healthPct = 65;
             summons.DespawnAll();
             events.Reset();
@@ -2385,6 +3045,9 @@ public:
         {
             events.RescheduleEvent(EVENT_1, 8000);
             events.RescheduleEvent(EVENT_4, 10000);
+            if (victim)
+                TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "MARDUM_TYRANNA_V4 combat victim entry=%u faction=%u", victim->GetEntry(), victim->getFaction());
+            TraceBiteAllies("combat-start");
         }
 
         void AttackedBy(Unit* attacker) override
@@ -2402,10 +3065,12 @@ public:
         {
             Talk(3);
 
-            // remove Queen's Bite Transformation if any
+            ClearBite();
+            // Keep the existing native encounter cleanup as well.
             me->CastSpell(me, 208121, true);
 
-            //TODO: Threat does not properly reset for the npc demon hunters due to the faction change
+            summons.DespawnAll();
+            events.Reset();
         }
         
         void DamageTaken(Unit* /*attacker*/, uint32& damage, DamageEffectType dmgType) override
@@ -2428,6 +3093,15 @@ public:
         
         void UpdateAI(uint32 diff) override
         {
+            // Process restoration even while the boss has no current victim.
+            UpdateBite(diff);
+            if (diff >= biteAuditTimer)
+            {
+                biteAuditTimer = 250;
+                ReconcileBiteAllies();
+            }
+            else
+                biteAuditTimer -= diff;
             if (!UpdateVictim())
                 return;            
 
@@ -2466,32 +3140,25 @@ public:
                             me->SetReactState(REACT_DEFENSIVE);
                         break;
                     case EVENT_4:
+                    {
                         events.RescheduleEvent(EVENT_4, 55000);
-                        Talk(0);
+                        if (!biteTargetGuid.IsEmpty())
+                            break;
+                        ReconcileBiteAllies();
+                        std::vector<Creature*> candidates;
+                        for (Creature* ally : FindTyrannaAllies(me))
+                            if (ally->isAlive() && !NeedsTyrannaAllyRepair(ally) &&
+                                ally->GetHealthPct() > 50.0f && me->IsWithinDistInMap(ally, 20.0f) &&
+                                me->IsValidAttackTarget(ally))
+                                candidates.push_back(ally);
 
-                        std::list<Unit*> targetList;
-                        me->GetAttackableUnitListInRange(targetList, 20.0f);
-                        targetList.remove_if([](WorldObject* target)
+                        if (!candidates.empty())
                         {
-                            if (target->GetEntry() == 97244)
-                                return false;
-                            if (target->GetEntry() == 97959)
-                                return false;
-                            if (target->GetEntry() == 97962)
-                                return false;
-                            if (target->GetEntry() == 98712)
-                                return false;
-
-                            return true;
-                        });
-
-                        if (!targetList.empty())
-                        {
-                            std::vector<Unit*> targetVector(targetList.begin(), targetList.end());
-                            targetVector[urand(0, targetVector.size() - 1)]->CastSpell(me, SPELL_QUEENS_BITE, true);
+                            StartBite(candidates[urand(0, candidates.size() - 1)]);
                         }
 
                         break;
+                    }
                 }
             }
 
@@ -2595,13 +3262,23 @@ public:
 
         void HandleScriptEffect(SpellEffIndex effIndex)
         {
-            if (Unit* unit = GetCaster())
+            Unit* unit = GetCaster();
+            // Leave all non-Mardum uses of this existing spell unchanged.
+            if (!unit)
+                return;
+            if (unit->GetMapId() != 1481)
             {
-                if (unit->GetEntry() == 97244 || unit->GetEntry() == 97959)
-                    unit->CastSpell(unit, 197505);
-                else
-                    unit->CastSpell(unit, 197598);
+                unit->CastSpell(unit, (unit->GetEntry() == 97244 || unit->GetEntry() == 97959) ? 197505 : 197598);
+                return;
             }
+            // The four Mardum actors may only be transformed by the boss's
+            // explicit V3 selection. Disallow the secondary script-effect entry.
+            if (IsTyrannaAlly(unit))
+            {
+                PreventHitDefaultEffect(effIndex);
+                TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "MARDUM_TYRANNA_V4 blocked legacy 197523 entry=%u", unit->GetEntry());
+            }
+            // Retain V2 behavior for all other Mardum casters (no cast).
         }
 
         void Register() override
@@ -2627,18 +3304,17 @@ public:
 
             void OnTick(AuraEffect const* aurEff)
             {
-                Unit* caster = GetCaster();
-                if(!caster)
+                Unit* target = GetTarget();
+                // Only Tyranna's encounter state releases these four actors.
+                if (IsTyrannaAlly(target))
                     return;
-
-                //TODO: use dbc values here instead of hardcoded
-                //if (caster->GetHealthPct() < aurEff->GetBaseAmount())
-                //    caster->RemoveAura(aurEff->GetBase());
-                if (caster->GetHealthPct() < 50.0f)
-                {
-                    caster->RemoveAura(197505);
-                    caster->RemoveAura(197598);
-                }
+                // Preserve the original behavior outside this specific encounter.
+                if (Unit* caster = GetCaster())
+                    if (caster->GetHealthPct() < 50.0f)
+                    {
+                        caster->RemoveAura(197505);
+                        caster->RemoveAura(197598);
+                    }
             }
 
             void Register() override
@@ -3384,34 +4060,216 @@ public:
                 break;
             case 39663:
             {
+                // FELSORIA_FELBAT_FLIGHT_V3: quest 39663 only, never replace ground Felsabers globally.
+                // Prefer the local Mardum taxi model, not an unverified hardcoded display.
+                uint32 felbatDisplay = 0;
+                uint32 taxiNodeId = 0;
+                uint32 taxiMountEntry = 0;
+                uint32 const configuredFelbatDisplay = felbatDisplay;
+                {
+                    float bestDistance = 250.0f * 250.0f;
+                    for (TaxiNodesEntry const* node : sTaxiNodesStore)
+                    {
+                        if (!node || node->ContinentID != 1481)
+                            continue;
+                        float dx = node->Pos.X - creature->GetPositionX();
+                        float dy = node->Pos.Y - creature->GetPositionY();
+                        float dz = node->Pos.Z - creature->GetPositionZ();
+                        float distance = dx * dx + dy * dy + dz * dz;
+                        if (distance >= bestDistance)
+                            continue;
+                        for (uint8 teamIndex : {uint8(player->GetTeam() == ALLIANCE ? 1 : 0), uint8(player->GetTeam() == ALLIANCE ? 0 : 1)})
+                        {
+                            uint32 entry = node->MountCreatureID[teamIndex];
+                            CreatureTemplate const* mountInfo = sObjectMgr->GetCreatureTemplate(entry);
+                            if (!mountInfo)
+                                continue;
+                            std::string name = mountInfo->Name[0];
+                            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
+                            if (name.find("felbat") == std::string::npos && name.find("fel bat") == std::string::npos && name.find("fel-bat") == std::string::npos)
+                                continue;
+                            uint32 display = sObjectMgr->GetTaxiMountDisplayId(node->ID, teamIndex ? ALLIANCE : HORDE, false);
+                            if (!display || display == 64385 || !sCreatureDisplayInfoStore.LookupEntry(display))
+                                continue;
+                            bestDistance = distance;
+                            if (!configuredFelbatDisplay) felbatDisplay = display;
+                            taxiNodeId = node->ID;
+                            taxiMountEntry = entry;
+                            break;
+                        }
+                    }
+                }
+                if (!felbatDisplay || !sCreatureDisplayInfoStore.LookupEntry(felbatDisplay))
+                {
+                    TC_LOG_ERROR(LOG_FILTER_WORLDSERVER, "MARDUM_FELBAT_V3: no validated local Felbat display; decorative departure skipped; player taxi unchanged");
+                    // Preserve Kayn's line even when no decorative mount can be resolved.
+                    sCreatureTextMgr->SendChat(creature, TEXT_GENERIC_4, player->GetGUID());
+                    break;
+                }
+                TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "MARDUM_FELBAT_V3: display=%u taxiNode=%u mountEntry=%u", felbatDisplay, taxiNodeId, taxiMountEntry);
+                // Ground Felsaber to the taxi origin; airborne Felbat only after arrival.
+                WaypointPath const* flightPath = sWaypointMgr->GetPathScript(10267121);
+                TaxiNodesEntry const* taxi = sTaxiNodesStore.LookupEntry(taxiNodeId);
+                uint32 const switchWaypointOverride = 9; // Audited Izal waypoint
+                size_t split = 0;
+                bool foundSplit = false;
+                bool validPath = flightPath && flightPath->size() == 22;
+                float nearest = 40.0f * 40.0f;
+                if (validPath)
+                {
+                    for (size_t i = 0; i < flightPath->size(); ++i)
+                    {
+                        WaypointData const* node = flightPath->at(i);
+                        if (!node || !std::isfinite(node->x) || !std::isfinite(node->y) || !std::isfinite(node->z) || (node->event_id && !(node->id == 9 && node->event_id == 340)) || node->delay)
+                        {
+                            validPath = false;
+                            break;
+                        }
+                        // There must be a nonempty airborne route after the switch.
+                        if (i + 1 >= flightPath->size())
+                            continue;
+                        if (switchWaypointOverride)
+                        {
+                            if (node->id == switchWaypointOverride && node->event_id == 340)
+                            {
+                                split = i;
+                                foundSplit = true;
+                            }
+                            continue;
+                        }
+                        if (!taxi || std::fabs(node->z - taxi->Pos.Z) > 8.0f)
+                            continue;
+                        float dx = node->x - taxi->Pos.X, dy = node->y - taxi->Pos.Y, dz = node->z - taxi->Pos.Z;
+                        float distance = dx * dx + dy * dy + dz * dz;
+                        if (distance < nearest)
+                        {
+                            nearest = distance;
+                            split = i;
+                            foundSplit = true;
+                        }
+                    }
+                }
+                if (!validPath || !foundSplit)
+                {
+                    TC_LOG_ERROR(LOG_FILTER_WORLDSERVER, "MARDUM_FELBAT_V3: route 10267121 invalid or missing audited point 9/action 340; decorative scene skipped (taxi=%u)", taxiNodeId);
+                    sCreatureTextMgr->SendChat(creature, TEXT_GENERIC_4, player->GetGUID());
+                    break;
+                }
+                WaypointData const* switchNode = flightPath->at(split);
+                TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "MARDUM_FELBAT_V3: taxi=%u switchPoint=%u xyz=%.2f %.2f %.2f display=%u", taxiNodeId, switchNode->id, switchNode->x, switchNode->y, switchNode->z, felbatDisplay);
+                auto launchFelbat = [felbatDisplay, flightPath, split](Creature* targ)
+                {
+                    Movement::PointsArray groundPoints, airPoints;
+                    groundPoints.push_back(G3D::Vector3(targ->GetPositionX(), targ->GetPositionY(), targ->GetPositionZ()));
+                    float groundSpeed = 0.0f, airSpeed = 0.0f;
+                    auto appendPoint = [](Movement::PointsArray& points, WaypointData const* node)
+                    {
+                        if (!points.empty())
+                        {
+                            G3D::Vector3 const& prev = points.back();
+                            float dx = node->x - prev.x, dy = node->y - prev.y, dz = node->z - prev.z;
+                            if (dx * dx + dy * dy + dz * dz <= 0.01f)
+                                return;
+                        }
+                        points.push_back(G3D::Vector3(node->x, node->y, node->z));
+                    };
+                    for (size_t i = 0; i < flightPath->size(); ++i)
+                    {
+                        WaypointData const* node = flightPath->at(i);
+                        if (i <= split)
+                        {
+                            appendPoint(groundPoints, node);
+                            if (groundSpeed <= 0.0f && std::isfinite(node->speed) && node->speed > 0.0f)
+                                groundSpeed = node->speed;
+                        }
+                        if (i >= split)
+                        {
+                            appendPoint(airPoints, node);
+                            if (i > split && airSpeed <= 0.0f && std::isfinite(node->speed) && node->speed > 0.0f)
+                                airSpeed = node->speed;
+                        }
+                    }
+                    if (groundPoints.size() < 2 || airPoints.size() < 2)
+                    {
+                        TC_LOG_ERROR(LOG_FILTER_WORLDSERVER, "MARDUM_FELBAT_V3: empty ground/air segment entry=%u", targ->GetEntry());
+                        targ->DespawnOrUnsummon(1000);
+                        return;
+                    }
+                    targ->Mount(64385);
+                    targ->SetCanFly(false);
+                    targ->SetDisableGravity(false);
+                    targ->SetWalk(false);
+                    targ->GetMotionMaster()->MoveIdle();
+                    Movement::MoveSplineInit ground(*targ);
+                    ground.MovebyPath(groundPoints);
+                    ground.SetWalk(false);
+                    ground.SetUncompressed();
+                    ground.SetVelocity(groundSpeed > 0.0f ? groundSpeed : targ->GetSpeed(MOVE_RUN));
+                    int32 groundMs = ground.Launch();
+                    if (groundMs <= 0 || groundMs > 90000)
+                    {
+                        TC_LOG_ERROR(LOG_FILTER_WORLDSERVER, "MARDUM_FELBAT_V3: ground launch failed entry=%u ms=%d", targ->GetEntry(), groundMs);
+                        targ->DespawnOrUnsummon(1000);
+                        return;
+                    }
+                    TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "MARDUM_FELBAT_V3: ground entry=%u display=64385 duration=%d", targ->GetEntry(), groundMs);
+                    // The callback belongs to this temporary creature, not a shared spawn.
+                    // Copy route coordinates; never retain a waypoint pointer across a delayed event.
+                    targ->AddDelayedEvent(uint32(groundMs) + 350, [targ, felbatDisplay, airPoints, airSpeed]()
+                    {
+                        if (!targ->IsInWorld() || targ->GetMapId() != 1481 || !targ->isAlive())
+                            return;
+                        G3D::Vector3 const& origin = airPoints.front();
+                        float dx = targ->GetPositionX() - origin.x, dy = targ->GetPositionY() - origin.y, dz = targ->GetPositionZ() - origin.z;
+                        if (dx * dx + dy * dy + dz * dz > 64.0f)
+                        {
+                            TC_LOG_ERROR(LOG_FILTER_WORLDSERVER, "MARDUM_FELBAT_V3: ground arrival not reached entry=%u; no premature mount switch", targ->GetEntry());
+                            targ->DespawnOrUnsummon(1000);
+                            return;
+                        }
+                        targ->Dismount();
+                        targ->Mount(felbatDisplay);
+                        targ->SetCanFly(true);
+                        targ->SetDisableGravity(true);
+                        targ->SetWalk(false);
+                        Movement::MoveSplineInit air(*targ);
+                        air.MovebyPath(airPoints);
+                        air.SetFly();
+                        air.SetSmooth();
+                        air.SetUncompressed();
+                        air.SetWalk(false);
+                        air.SetVelocity(airSpeed > 0.0f ? airSpeed : 28.0f);
+                        int32 airMs = air.Launch();
+                        TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "MARDUM_FELBAT_V3: air entry=%u display=%u duration=%d", targ->GetEntry(), felbatDisplay, airMs);
+                        targ->DespawnOrUnsummon(airMs > 0 && airMs <= 120000 ? uint32(airMs) + 1000 : 1000);
+                    });
+                    // Watchdog for an interrupted callback, scoped to this temporary summon.
+                    targ->AddDelayedEvent(uint32(groundMs) + 125000, [targ]()
+                    {
+                        if (targ->IsInWorld())
+                            targ->DespawnOrUnsummon();
+                    });
+                };
                 if (Creature* targ = player->SummonCreature(93127, creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ(), creature->GetOrientation(), TEMPSUMMON_MANUAL_DESPAWN, 0, player->GetGUID(), NULL))
                 {
                    // targ->AddPlayerInPersonnalVisibilityList(player->GetGUID());
                     sCreatureTextMgr->SendChat(targ, TEXT_GENERIC_4, player->GetGUID());  
-                    targ->Mount(64385);
-                    targ->GetMotionMaster()->MovePath(10267121, false);
-                    targ->DespawnOrUnsummon(25000);
+                    launchFelbat(targ);
                 } 
                 if (Creature* targ = player->SummonCreature(99045, 1454.29f, 1763.44f, 54.52f, 5.56f, TEMPSUMMON_MANUAL_DESPAWN, 0, player->GetGUID(), NULL))
                 {
                   //  targ->AddPlayerInPersonnalVisibilityList(player->GetGUID()); 
-                    targ->Mount(64385);
-                    targ->GetMotionMaster()->MovePath(10267121, false);
-                    targ->DespawnOrUnsummon(25000);
+                    launchFelbat(targ);
                 } 
                 if (Creature* targ = player->SummonCreature(96420, 1453.28f, 1762.33f, 54.52f, 0.26f, TEMPSUMMON_MANUAL_DESPAWN, 0, player->GetGUID(), NULL))
                 {
                   //  targ->AddPlayerInPersonnalVisibilityList(player->GetGUID()); 
-                    targ->Mount(64385);
-                    targ->GetMotionMaster()->MovePath(10267121, false);
-                    targ->DespawnOrUnsummon(25000);
+                    launchFelbat(targ);
                 } 
                 if (Creature* targ = player->SummonCreature(96655, 1458.17f, 1763.06f, 54.52f, 3.16f, TEMPSUMMON_MANUAL_DESPAWN, 0, player->GetGUID(), NULL))
                 {
                   //  targ->AddPlayerInPersonnalVisibilityList(player->GetGUID()); 
-                    targ->Mount(64385);
-                    targ->GetMotionMaster()->MovePath(10267121, false);
-                    targ->DespawnOrUnsummon(25000);
+                    launchFelbat(targ);
                 } 
             }
                 break;
@@ -3798,9 +4656,11 @@ public:
 };
 
 #include "FelsoriaMardumReinforcements.inc"
+#include "FelsoriaMardumKingVoras.inc"
 
 void AddSC_Mardum()
 {
+    new npc_mardum_captive_gaardoun();
     new npc_felsoria_mardum_reinforcement_v1();
     new player_felsoria_mardum_reinforcements_v1();
     new spell_felsoria_captains_native_v2();
@@ -3838,6 +4698,8 @@ void AddSC_Mardum()
     new npc_questgiver_93759();
     new npc_q93221_beliash();
     new npc_q39495_caza();
+    new npc_mardum_injured_demon_hunter();
+    new spell_mardum_rescue_demon_hunter();
     new go_q38727();
     new npc_q40222_progres1();
     new npc_q39495_prolifica();
@@ -3856,4 +4718,5 @@ void AddSC_Mardum()
     new npc_q38727();
     new npc_93127();
     new npc_c100161();
+    RegisterMardumKingVoras();
 }
