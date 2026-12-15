@@ -310,6 +310,7 @@ public:
 	void UpAllPlayerBotSession();
 
 	void OnPlayerBotCreate(ObjectGuid const& guid, uint32 accountId, std::string const& name, uint8 gender, uint8 race, uint8 playerClass, uint8 level, uint64 operation = 0);
+    bool OnNormalBotCreateFailed(uint32 accountId);
 	void OnAccountBotCreate(ObjectGuid const& guid, uint32 accountId, std::string const& name, uint8 gender, uint8 race, uint8 playerClass, uint8 level);
 	void OnAccountBotDelete(ObjectGuid& guid, uint32 accountId);
 	void OnPlayerBotLogin(WorldSession* pSession, Player* pPlayer);
@@ -324,7 +325,9 @@ public:
 	bool PlayerBotLogout(uint32 account);
 	bool AllPlayerLeaveBG(uint32 account);
 	void SupplementPlayerBot();
+	bool BotsEnabled() const;
 	bool DynamicBotsEnabled() const;
+	bool CanStartBotLogin() const;
 	bool IsDynamicBotPartyProtected(Player const* player) const;
     bool IsDynamicBotPartyHumanConnected(Player const* player) const;
     void SyncDynamicPartyGroup(Group const* group, bool initialOnly = false);
@@ -367,7 +370,7 @@ public:
 	uint32 GetOnlineBotCount2(TeamId team, bool hasReal);
 
 	bool LoginBotByAccountIndex(uint32 account, uint32 index);
-	void DelayLoginPlayerBotByGUID(ObjectGuid& guid) { m_DelayOnlineBots.push(guid); }
+	void DelayLoginPlayerBotByGUID(ObjectGuid& guid) { if (BotsEnabled()) m_DelayOnlineBots.push(guid); }
 	bool AddNewPlayerBotByGUID(ObjectGuid& guid);
 	bool AddNewPlayerBotByGUID2(ObjectGuid& guid);
 	void AddNewPlayerBot(bool faction, Classes prof, uint32 count);
@@ -383,6 +386,29 @@ public:
     int32 m_BotOnlineCount;
 
 private:
+    bool m_UseConfiguredNormalLimit = false;
+    int32 AvailableBotSlots() const;
+    enum class NormalAccountStep { Advanced, Waiting, Failed };
+    NormalAccountStep CreateNormalBotAccount();
+    void UpdateNormalBotStartup();
+    void QueueNormalBotCharacters(std::size_t target);
+
+    struct NormalBotCreate
+    {
+        uint32 startedAt = 0;
+        uint8 profession = 0;
+        PlayerBotCharBaseInfo character;
+    };
+
+    // Normal creation runs on the world thread with offline bot sessions.
+    std::map<uint32, NormalBotCreate> m_NormalBotCreates;
+    std::map<uint32, uint8> m_NormalBotCreateFailures;
+    uint32 m_LastNormalAccountNumber = 0;
+    std::string m_PendingNormalAccountName;
+    uint32 m_PendingNormalAccountSince = 0;
+    bool m_NormalAccountCreationFailed = false;
+    bool m_NormalBotStartupComplete = false;
+
 	bool ExistClassByRace(uint8 race, uint8 prof);
 	void InitializeCreatePlayerBotName();
 	std::string RandomName(uint8 race);

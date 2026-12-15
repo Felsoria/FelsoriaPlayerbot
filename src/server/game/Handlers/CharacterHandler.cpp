@@ -195,10 +195,15 @@ void WorldSession::HandleCharCreateOpcode(WorldPackets::Character::CreateChar& c
         {
             sPlayerBotMgr->ReleasePendingBotName(botRequestedName);
             bool cancelled = dynamicOperation && !static_cast<PlayerBotSession*>(this)->DynamicCreateCurrent(dynamicOperation);
-            if (!cancelled)
-                TC_LOG_ERROR(LOG_FILTER_PLAYER, "DYNAMIC_BOT_CREATE_FAILED account=%u code=%u", GetAccountId(), uint32(result));
-            static_cast<PlayerBotSession*>(this)->CompleteDynamicCreate(dynamicOperation);
-            sPlayerBotMgr->OnDynamicBotCreateFailed(GetAccountId(), dynamicOperation, cancelled);
+            if (!dynamicOperation && sPlayerBotMgr->OnNormalBotCreateFailed(GetAccountId()))
+                TC_LOG_ERROR(LOG_FILTER_PLAYER, "NORMAL_BOT_CREATE_FAILED account=%u code=%u", GetAccountId(), uint32(result));
+            else
+            {
+                if (!cancelled)
+                    TC_LOG_ERROR(LOG_FILTER_PLAYER, "DYNAMIC_BOT_CREATE_FAILED account=%u code=%u", GetAccountId(), uint32(result));
+                static_cast<PlayerBotSession*>(this)->CompleteDynamicCreate(dynamicOperation);
+                sPlayerBotMgr->OnDynamicBotCreateFailed(GetAccountId(), dynamicOperation, cancelled);
+            }
         }
         WorldPackets::Character::CharacterCreateResponse response;
         response.Code = result;

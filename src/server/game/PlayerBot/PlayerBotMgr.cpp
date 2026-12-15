@@ -42,9 +42,20 @@
 #include <cmath>
 #include <set>
 #include <map>
+#include <limits>
+#include <iterator>
+#include <openssl/rand.h>
 
 namespace
 {
+constexpr uint8 NormalPriorityBotClasses[] =
+{
+    CLASS_DEMON_HUNTER, CLASS_DEATH_KNIGHT, CLASS_MAGE, CLASS_WARLOCK, CLASS_MONK
+};
+constexpr std::size_t NormalBotStartupBatch = 8;
+constexpr uint8 NormalBotCreateAttempts = 2;
+constexpr uint32 NormalBotCreateTimeout = 60000;
+
 // FELSORIA_ALLIED_RACE_POPULATION_V1
 uint32 const AlliedStarterTokenBase = 0xF1000000u;
 constexpr uint32 PandarenStarterMap = 860;
@@ -1215,6 +1226,78 @@ void PlayerBotMgr::SupplementAccount()
     }
 }
 
+PlayerBotMgr::NormalAccountStep PlayerBotMgr::CreateNormalBotAccount()
+{
+    if (m_PendingNormalAccountName.empty())
+    {
+        if (m_LastNormalAccountNumber == std::numeric_limits<uint32>::max())
+            return NormalAccountStep::Failed;
+
+        std::string username = "PLAYERBOT" + std::to_string(++m_LastNormalAccountNumber);
+        if (AccountMgr::GetId(username))
+            return NormalAccountStep::Advanced; // Skip names already in use.
+
+        unsigned char secret[8];
+        if (RAND_bytes(secret, sizeof(secret)) != 1)
+        {
+            TC_LOG_ERROR(LOG_FILTER_PLAYER, "NORMAL_BOT_ACCOUNT_RANDOM_FAILED");
+            return NormalAccountStep::Failed;
+        }
+
+        char const* hex = "0123456789ABCDEF";
+        std::string password;
+        password.reserve(sizeof(secret) * 2);
+        for (unsigned char byte : secret)
+        {
+            password += hex[byte >> 4];
+            password += hex[byte & 15];
+        }
+
+        AccountOpResult const result = AccountMgr::CreateAccount(username, password);
+        if (result != AccountOpResult::AOR_OK)
+        {
+            TC_LOG_ERROR(LOG_FILTER_PLAYER, "NORMAL_BOT_ACCOUNT_REJECTED name=%s code=%u",
+                username.c_str(), uint32(result));
+            return NormalAccountStep::Failed;
+        }
+
+        m_PendingNormalAccountName = std::move(username);
+        m_PendingNormalAccountSince = getMSTime();
+    }
+
+    // The account insert can become visible after CreateAccount returns.
+    // Poll this exact name without sending a second account creation request.
+    QueryResult result = LoginDatabase.PQuery(
+        "SELECT id, username, sha_pass_hash FROM account WHERE username = '%s'", m_PendingNormalAccountName.c_str());
+    if (!result)
+    {
+        if (GetMSTimeDiffToNow(m_PendingNormalAccountSince) < NormalBotCreateTimeout)
+            return NormalAccountStep::Waiting;
+
+        TC_LOG_ERROR(LOG_FILTER_PLAYER, "NORMAL_BOT_ACCOUNT_COMMIT_TIMEOUT name=%s", m_PendingNormalAccountName.c_str());
+        return NormalAccountStep::Failed;
+    }
+
+    Field* fields = result->Fetch();
+    uint32 const id = fields[0].GetUInt32();
+    if (!id || sRegionalGuildMgr.ProtectedAccount(id) || m_idPlayerBotBase.count(id))
+    {
+        TC_LOG_ERROR(LOG_FILTER_PLAYER, "NORMAL_BOT_ACCOUNT_REGISTRATION_FAILED account=%u name=%s",
+            id, m_PendingNormalAccountName.c_str());
+        return NormalAccountStep::Failed;
+    }
+
+    std::string const storedName = fields[1].GetString();
+    std::string hash = fields[2].GetString();
+    auto* info = new PlayerBotBaseInfo(id, storedName.c_str(), hash, false);
+    m_idPlayerBotBase.emplace(id, info);
+    sOnlineMgr->AddNewAccount(id, info->username);
+    sRegionalGuildMgr.RegisterBotAccount(id);
+    UpPlayerBotSessionByBaseInfo(info, false);
+    m_PendingNormalAccountName.clear();
+    return NormalAccountStep::Advanced;
+}
+
 void PlayerBotMgr::DestroyBotMail(uint32 guid)
 {
     char sql[256] ={ 0 };
@@ -1251,6 +1334,16 @@ void PlayerBotMgr::LoadPlayerBotBaseInfo()
     uint32 oldMSTime = getMSTime();
 
     ClearBaseInfo();
+    if (BotsEnabled() && !DynamicBotsEnabled())
+    {
+        int32 const normalLimit = sConfigMgr->GetIntDefault("PlayerBot.Normal.MaxOnline", -1);
+        if (normalLimit >= 0)
+        {
+            m_UseConfiguredNormalLimit = true;
+            m_MaxOnlineBot = normalLimit;
+        }
+    }
+
     if (DynamicBotsEnabled())
         sObjectMgr->EnsurePlayerBotAlliedInfo();
     QueryResult result = LoginDatabase.Query("SELECT id, username, sha_pass_hash FROM account");
@@ -1290,6 +1383,12 @@ void PlayerBotMgr::LoadPlayerBotBaseInfo()
                 m_idPlayerBotBase[id] = pInfo;
             }
             m_LastBotAccountIndex = id;
+            if (m_UseConfiguredNormalLimit)
+            {
+                std::string const suffix = lowerName.substr(9);
+                if (suffix.size() <= 9 && suffix.find_first_not_of("0123456789") == std::string::npos)
+                    m_LastNormalAccountNumber = std::max(m_LastNormalAccountNumber, uint32(std::stoul(suffix)));
+            }
         }
         else
         {
@@ -1301,7 +1400,7 @@ void PlayerBotMgr::LoadPlayerBotBaseInfo()
         }
     } while (result->NextRow());
 
-    if (!DynamicBotsEnabled())
+    if (BotsEnabled() && !DynamicBotsEnabled() && !m_UseConfiguredNormalLimit)
         SupplementAccount();
 
     if (DynamicBotsEnabled())
@@ -1428,8 +1527,9 @@ void PlayerBotMgr::LoadCharBaseInfo()
 void PlayerBotMgr::UpAllPlayerBotSession()
 {
     PlayerBotSetting::Initialize();
-    if (DynamicBotsEnabled())
+    if (!BotsEnabled() || DynamicBotsEnabled())
         return; // No idle legacy roster or prelogged dynamic reserve.
+
     for (std::map<uint32, PlayerBotBaseInfo*>::iterator it = m_idPlayerBotBase.begin();
         it != m_idPlayerBotBase.end();
         it++)
@@ -1448,7 +1548,7 @@ void PlayerBotMgr::UpAllPlayerBotSession()
 
 PlayerBotSession* PlayerBotMgr::UpPlayerBotSessionByBaseInfo(PlayerBotBaseInfo* pAcc, bool accountInfo)
 {
-    if (!pAcc)
+    if (!BotsEnabled() || !pAcc)
         return NULL;
     auto pSession = sWorld->FindSession(pAcc->id).get();
     if (pSession)
@@ -1475,8 +1575,20 @@ void PlayerBotMgr::OnPlayerBotCreate(ObjectGuid const& guid, uint32 accountId, s
         PlayerBotBaseInfo* info = GetPlayerBotAccountInfo(accountId);
         if (!info) return;
         uint32 id = guid.GetGUIDLow();
-        info->characters.emplace(id, PlayerBotCharBaseInfo(id, accountId, name,
-            uint16(race), uint16(playerClass), uint16(gender), uint16(level)));
+        PlayerBotCharBaseInfo character(id, accountId, name, race, playerClass, gender, level);
+        if (m_UseConfiguredNormalLimit && !operation)
+        {
+            auto pending = m_NormalBotCreates.find(accountId);
+            if (pending != m_NormalBotCreates.end())
+            {
+                pending->second.character = std::move(character);
+                return;
+            }
+            auto const failed = m_NormalBotCreateFailures.find(accountId);
+            if (failed != m_NormalBotCreateFailures.end() && failed->second > NormalBotCreateAttempts)
+                return; // A timed-out startup create is reconciled from the database on restart.
+        }
+        info->characters.emplace(id, std::move(character));
         if (dynamic != m_dynamicLeases.end() && dynamic->second.creating && !dynamic->second.guid)
         {
             // SaveToDB(true) queues a transaction. A callback is not commit proof.
@@ -1486,12 +1598,56 @@ void PlayerBotMgr::OnPlayerBotCreate(ObjectGuid const& guid, uint32 accountId, s
             if (FelsoriaDynamicMetrics::Enabled()) dynamic->second.perfCreatedAt = getMSTime();
         }
     }
-    if (!DynamicBotsEnabled()) CreateOncePlayerBot();
+    if (BotsEnabled() && !DynamicBotsEnabled() && !m_UseConfiguredNormalLimit) CreateOncePlayerBot();
+}
+
+bool PlayerBotMgr::OnNormalBotCreateFailed(uint32 accountId)
+{
+    if (!m_UseConfiguredNormalLimit || !m_NormalBotCreates.erase(accountId))
+        return false;
+
+    ++m_NormalBotCreateFailures[accountId];
+    return true;
+}
+
+bool PlayerBotMgr::BotsEnabled() const
+{
+    // This setting controls startup initialization and takes effect on restart.
+    static bool const enabled = sConfigMgr->GetBoolDefault("PlayerBot.Enable", true);
+    return enabled;
 }
 
 bool PlayerBotMgr::DynamicBotsEnabled() const
 {
-    return sConfigMgr->GetBoolDefault("LegionForge.DynamicBots.Enable", false);
+    return BotsEnabled() && sConfigMgr->GetBoolDefault("LegionForge.DynamicBots.Enable", false);
+}
+
+int32 PlayerBotMgr::AvailableBotSlots() const
+{
+    if (!m_UseConfiguredNormalLimit || DynamicBotsEnabled())
+        return m_MaxOnlineBot - m_BotOnlineCount;
+
+    // Character queries complete asynchronously. Reserve a slot as soon as
+    // the session starts loading, even before OnPlayerBotLogin counts it.
+    int32 available = std::max<int32>(m_MaxOnlineBot, 0);
+    for (auto const& entry : sWorld->GetAllSessions())
+    {
+        if (available == 0)
+            break;
+
+        auto const& session = entry.second;
+        if (session && session->IsBotSession() && (session->PlayerLoading() || session->GetPlayer()))
+            --available;
+    }
+    return available;
+}
+
+bool PlayerBotMgr::CanStartBotLogin() const
+{
+    if (!BotsEnabled())
+        return false;
+
+    return !m_UseConfiguredNormalLimit || DynamicBotsEnabled() || AvailableBotSlots() > 0;
 }
 
 uint32 PlayerBotMgr::GetDynamicBotTargetLevel(uint32 accountId) const
@@ -4410,7 +4566,7 @@ void PlayerBotMgr::OnPlayerBotLeaveOriginalGroup(Player* pPlayer)
 void PlayerBotMgr::LoginGroupBotByPlayer(Player* pPlayer)
 {
 #ifndef INCOMPLETE_BOT
-    if (pPlayer->IsPlayerBot())
+    if (!BotsEnabled() || pPlayer->IsPlayerBot())
         return;
     int32 isok = sConfigMgr->GetIntDefault("pbot", 1);
     Group* pGroup = pPlayer->GetGroup();
@@ -4498,7 +4654,10 @@ bool PlayerBotMgr::AllPlayerLeaveBG(uint32 account)
 
 void PlayerBotMgr::AllPlayerBotRandomLogin(const char* name)
 {
-    int32 needOnline = m_MaxOnlineBot - m_BotOnlineCount;
+    if (!BotsEnabled())
+        return;
+
+    int32 needOnline = AvailableBotSlots();
     if (needOnline <= 0)
         return;
 
@@ -4729,18 +4888,10 @@ bool PlayerBotMgr::PlayerBotLogout(uint32 account)
 
 void PlayerBotMgr::SupplementPlayerBot()
 {
-    // These five classes currently have two characters each.
-    // Raise every class to twelve, creating exactly ten new characters
-    // per class and fifty new characters in total.
-    static uint8 const priorityBotClasses[] =
-    {
-        CLASS_DEMON_HUNTER,
-        CLASS_DEATH_KNIGHT,
-        CLASS_MAGE,
-        CLASS_WARLOCK,
-        CLASS_MONK
-    };
+    if (!BotsEnabled() || m_UseConfiguredNormalLimit)
+        return;
 
+    // The original roster raises each of the five priority classes to twelve.
     uint32 priorityClassCounts[5] = { 0, 0, 0, 0, 0 };
 
     // Count the already existing characters once before scheduling any
@@ -4758,7 +4909,7 @@ void PlayerBotMgr::SupplementPlayerBot()
 
             for (uint8 classIndex = 0; classIndex < 5; ++classIndex)
             {
-                if (characterClass == priorityBotClasses[classIndex])
+                if (characterClass == NormalPriorityBotClasses[classIndex])
                 {
                     ++priorityClassCounts[classIndex];
                     break;
@@ -4805,7 +4956,7 @@ void PlayerBotMgr::SupplementPlayerBot()
         {
             if (priorityClassCounts[classIndex] < 12)
             {
-                botClass = priorityBotClasses[classIndex];
+                botClass = NormalPriorityBotClasses[classIndex];
                 ++priorityClassCounts[classIndex];
                 break;
             }
@@ -6534,8 +6685,177 @@ uint32 PlayerBotMgr::GetOnlineBotCount2(TeamId team, bool hasReal)
     return onlineCount;
 }
 
+void PlayerBotMgr::QueueNormalBotCharacters(std::size_t target)
+{
+    uint32 classCounts[MAX_CLASSES] = {};
+    std::size_t assigned = m_NormalBotCreates.size();
+    for (auto const& entry : m_NormalBotCreates)
+        ++classCounts[entry.second.profession];
+
+    for (auto const& entry : m_idPlayerBotBase)
+    {
+        auto const& characters = entry.second->characters;
+        if (!characters.empty())
+            ++assigned;
+        for (auto const& character : characters)
+            if (character.second.profession < MAX_CLASSES)
+                ++classCounts[character.second.profession];
+    }
+
+    static uint8 const standardClasses[] =
+    {
+        CLASS_WARRIOR, CLASS_PALADIN, CLASS_HUNTER, CLASS_ROGUE,
+        CLASS_PRIEST, CLASS_SHAMAN, CLASS_MAGE, CLASS_WARLOCK, CLASS_DRUID
+    };
+
+    std::size_t attempts = 0;
+    for (auto const& entry : m_idPlayerBotBase)
+    {
+        if (assigned >= target || attempts >= NormalBotStartupBatch || m_NormalBotCreates.size() >= NormalBotStartupBatch)
+            break;
+
+        uint32 const id = entry.first;
+        if (!entry.second->characters.empty() || m_NormalBotCreates.count(id))
+            continue;
+
+        auto failed = m_NormalBotCreateFailures.find(id);
+        if (failed != m_NormalBotCreateFailures.end() && failed->second >= NormalBotCreateAttempts)
+            continue;
+
+        auto* session = sWorld->FindSession(id).get();
+        if (!session || !session->IsBotSession())
+            continue;
+
+        ++attempts;
+        uint8 profession = CLASS_WARRIOR;
+        if (failed == m_NormalBotCreateFailures.end())
+        {
+            profession = *std::min_element(std::begin(standardClasses), std::end(standardClasses),
+                [&classCounts](uint8 lhs, uint8 rhs) { return classCounts[lhs] < classCounts[rhs]; });
+            for (uint8 priority : NormalPriorityBotClasses)
+                if (classCounts[priority] < 12)
+                {
+                    profession = priority;
+                    break;
+                }
+        }
+
+        bool const alliance = urand(0, 1) != 0;
+        uint8 const race = failed == m_NormalBotCreateFailures.end()
+            ? RandomRace(alliance, profession) : uint8(alliance ? RACE_HUMAN : RACE_ORC);
+        if (race == RACE_NONE)
+        {
+            ++m_NormalBotCreateFailures[id];
+            continue;
+        }
+
+        auto packet = BuildCreatePlayerData(alliance, profession, 110, race);
+        WorldPackets::Character::CreateChar command(std::move(packet));
+        command.Read();
+        if (!command.CreateInfo || command.CreateInfo->Name.empty())
+        {
+            m_NormalBotCreateFailures[id] = NormalBotCreateAttempts;
+            continue;
+        }
+
+        NormalBotCreate& create = m_NormalBotCreates[id];
+        create.startedAt = getMSTime();
+        create.profession = profession;
+        ++classCounts[profession];
+        ++assigned;
+        session->HandleCharCreateOpcode(command);
+    }
+}
+
+void PlayerBotMgr::UpdateNormalBotStartup()
+{
+    if (m_NormalBotStartupComplete)
+        return;
+
+    bool charactersSaved = false;
+    for (auto it = m_NormalBotCreates.begin(); it != m_NormalBotCreates.end();)
+    {
+        auto const& character = it->second.character;
+        if (character.guid && CharacterDatabase.PQuery("SELECT guid FROM characters WHERE guid = %u AND account = %u",
+            uint32(character.guid), it->first))
+        {
+            m_idPlayerBotBase.at(it->first)->characters.emplace(character.guid, character);
+            m_NormalBotCreateFailures.erase(it->first);
+            it = m_NormalBotCreates.erase(it);
+            charactersSaved = true;
+        }
+        else if (GetMSTimeDiffToNow(it->second.startedAt) >= NormalBotCreateTimeout)
+        {
+            TC_LOG_ERROR(LOG_FILTER_PLAYER, "NORMAL_BOT_CREATE_TIMEOUT account=%u", it->first);
+            // Keep the reservation blocked for the rest of this boot. A late commit
+            // will be loaded from the database when the server next starts.
+            m_NormalBotCreateFailures[it->first] = NormalBotCreateAttempts + 1;
+            it = m_NormalBotCreates.erase(it);
+        }
+        else
+            ++it;
+    }
+
+    if (charactersSaved)
+        AllPlayerBotRandomLogin("");
+
+    std::size_t const target = std::max<int32>(m_MaxOnlineBot, 0);
+    std::size_t const accountsBefore = m_idPlayerBotBase.size();
+    std::size_t const ready = std::count_if(m_idPlayerBotBase.begin(), m_idPlayerBotBase.end(),
+        [](auto const& entry) { return !entry.second->characters.empty(); });
+    if (ready < target)
+    {
+        for (std::size_t i = 0; i < NormalBotStartupBatch && m_idPlayerBotBase.size() < target &&
+            !m_NormalAccountCreationFailed; ++i)
+        {
+            NormalAccountStep const step = CreateNormalBotAccount();
+            if (step == NormalAccountStep::Waiting)
+                break;
+            if (step == NormalAccountStep::Failed)
+            {
+                m_NormalAccountCreationFailed = true;
+                TC_LOG_ERROR(LOG_FILTER_PLAYER, "NORMAL_BOT_ACCOUNT_CREATE_FAILED accounts=%u target=%u",
+                    uint32(m_idPlayerBotBase.size()), uint32(target));
+            }
+        }
+        QueueNormalBotCharacters(target);
+    }
+
+    if (!m_NormalBotCreates.empty())
+        return;
+
+    if (ready < target)
+    {
+        if (accountsBefore != m_idPlayerBotBase.size() ||
+            (!m_NormalAccountCreationFailed && m_idPlayerBotBase.size() < target))
+            return;
+
+        for (auto const& entry : m_idPlayerBotBase)
+        {
+            auto const failed = m_NormalBotCreateFailures.find(entry.first);
+            if (entry.second->characters.empty() &&
+                (failed == m_NormalBotCreateFailures.end() || failed->second < NormalBotCreateAttempts))
+            {
+                auto const session = sWorld->FindSession(entry.first);
+                if (session && session->IsBotSession())
+                    return;
+            }
+        }
+
+        TC_LOG_ERROR(LOG_FILTER_PLAYER, "NORMAL_BOT_STARTUP_SHORTFALL available=%u target=%u",
+            uint32(ready), uint32(target));
+    }
+    else
+        TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "NORMAL_BOT_STARTUP_READY available=%u target=%u", uint32(ready), uint32(target));
+
+    m_NormalBotStartupComplete = true;
+}
+
 void PlayerBotMgr::Update()
 {
+    if (!BotsEnabled())
+        return;
+
     if (DynamicBotsEnabled())
     {
         UpdateDynamicBots();
@@ -6552,9 +6872,16 @@ void PlayerBotMgr::Update()
         TC_LOG_INFO(LOG_FILTER_PLAYER, "Starting automatic PlayerBot character generation...");
         SupplementPlayerBot();
 
+        if (m_UseConfiguredNormalLimit)
+            TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "NORMAL_BOT_STARTUP_BEGIN accounts=%u target=%d",
+                uint32(m_idPlayerBotBase.size()), m_MaxOnlineBot);
+
         TC_LOG_INFO(LOG_FILTER_PLAYER, "Starting automatic PlayerBot login...");
         AllPlayerBotRandomLogin("");
     }
+
+    if (botCreateStarted && m_UseConfiguredNormalLimit)
+        UpdateNormalBotStartup();
 
     OnlinePlayerBotByGUIDQueue();
 

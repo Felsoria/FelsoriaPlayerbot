@@ -3026,6 +3026,13 @@ Felsoria.BotChat.BattlegroundIntervalSeconds = 18
 Felsoria.BotChat.DialogueFile = "./Felsoria/BotChat-V5.tsv"
 Felsoria.BotChat.FullTexts.File = "./Felsoria/BotTexts-V3.tsv"
 
+# Felsoria player bot modes (changes require a worldserver restart).
+# Disable all player bots with 0. With 1, LegionForge.DynamicBots.Enable selects Dynamic or Normal.
+PlayerBot.Enable = 1
+# Normal startup bot count and simultaneous login limit. Startup fills missing accounts and characters.
+# 0 starts no bots. -1 keeps the original Normal behavior.
+PlayerBot.Normal.MaxOnline = -1
+
 # Provision bots on demand, with a separate reserve for dungeons and battlegrounds.
 LegionForge.DynamicBots.Enable = 1
 LegionForge.DynamicBots.WorldLimit = 50

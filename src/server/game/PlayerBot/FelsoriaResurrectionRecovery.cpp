@@ -109,7 +109,7 @@ bool SameTerrainContext(Player const& bot, uint32 zone, Position const& pos)
 void LoadSettings()
 {
     auto cfg = std::make_shared<Settings>();
-    cfg->enabled = sConfigMgr->GetBoolDefault("LegionForge.DynamicBots.Enable", false) &&
+    cfg->enabled = sPlayerBotMgr->DynamicBotsEnabled() &&
         sConfigMgr->GetBoolDefault(Key("Enable"), false);
     cfg->preferSameZone = sConfigMgr->GetBoolDefault(Key("PreferSameZone"), true);
     cfg->avoidPlayers = sConfigMgr->GetBoolDefault(Key("AvoidPlayerVisibility"), true);
