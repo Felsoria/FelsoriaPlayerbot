@@ -154,6 +154,9 @@ void MyBot::PlBotupdate()
 
 void MyBot::LoginPlayerBot(uint32 cumot)
 {
+	if (!sPlayerBotMgr->BotsEnabled())
+		return;
+
 	for (auto it = FakerMap.begin(); it != FakerMap.end(); it++)
 	{
 		if (cumot < 1)
@@ -176,6 +179,9 @@ void MyBot::LoginPlayerBot(uint32 cumot)
 
 void MyBot::AddPlayerBot(uint32 accid, uint32 playerGuid)
 {
+	if (!sPlayerBotMgr->BotsEnabled())
+		return;
+
 	ObjectGuid guid = ObjectGuid::Create<HighGuid::Player>(playerGuid);
 	if (Player * botplr = ObjectAccessor::FindPlayer(guid))
 		return;

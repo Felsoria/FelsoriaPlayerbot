@@ -2436,7 +2436,7 @@ void World::SetInitialWorldSettings()
 
     // All PlayerBot sessions now exist, so empty accounts can safely
     // receive their character creation requests.
-    if (!sPlayerBotMgr->DynamicBotsEnabled())
+    if (sPlayerBotMgr->BotsEnabled() && !sPlayerBotMgr->DynamicBotsEnabled())
         sPlayerBotMgr->SupplementPlayerBot();
     TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "World initialized in %u minutes %u seconds", (startupDuration / 60000), ((startupDuration % 60000) / 1000));
     sLog->EnableDBAppenders();
@@ -2611,7 +2611,7 @@ void World::Update(uint32 diff)
         sMybot->PlBotupdate();
 
         static uint32 playerBotCreateDelay = 0;
-        if (!sPlayerBotMgr->DynamicBotsEnabled() && ++playerBotCreateDelay == 20)
+        if (sPlayerBotMgr->BotsEnabled() && !sPlayerBotMgr->DynamicBotsEnabled() && ++playerBotCreateDelay == 20)
         {
             TC_LOG_INFO(LOG_FILTER_GENERAL, "Starting PlayerBot character generation from world timer...");
             sPlayerBotMgr->SupplementPlayerBot();

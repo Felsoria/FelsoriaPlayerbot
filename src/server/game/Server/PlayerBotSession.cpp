@@ -1439,6 +1439,8 @@ bool PlayerBotSession::ProcessOnline(BotGlobleSchedule& schedule)
 		return false;
 	if (GetPlayer())
 		return true;
+	if (!sPlayerBotMgr->CanStartBotLogin())
+		return true;
 	PlayerBotBaseInfo* pInfo = sPlayerBotMgr->GetPlayerBotAccountInfo(GetAccountId());
 	if (!pInfo)
 	{
@@ -1479,6 +1481,8 @@ bool PlayerBotSession::ProcessOnlineByGUID(BotGlobleSchedule& schedule)
 	if (PlayerLoading())
 		return false;
 	if (GetPlayer())
+		return true;
+	if (!sPlayerBotMgr->CanStartBotLogin())
 		return true;
     WorldPacket _worldPacket(CMSG_PLAYER_LOGIN);
     WorldPackets::Character::PlayerLogin cmd(std::move(_worldPacket));
