@@ -75,13 +75,13 @@ BEGIN
     BEGIN
         BLOCK "080004b0"
         BEGIN
-            VALUE "CompanyName",        "LegionCore"
-            VALUE "FileDescription",    "LegionCore Battle.net Server Daemon"
+            VALUE "CompanyName",        "Project Felsoria"
+            VALUE "FileDescription",    "Felsoria Battle.net Server Daemon"
             VALUE "FileVersion",        "1.0.0.0"
             VALUE "InternalName",       "bnetserver"
             VALUE "LegalCopyright",     "(c)2020 LegionCore"
             VALUE "OriginalFilename",   "bnetserver.exe"
-            VALUE "ProductName",        "LegionCore Battle.net Server"
+            VALUE "ProductName",        "Felsoria Battle.net Server"
             VALUE "ProductVersion",     "LegionCore"
         END
     END
