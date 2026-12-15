@@ -94,6 +94,7 @@ void AddSC_garrison_instance();
 
 //world
 void AddSC_areatrigger_scripts();
+void AddSC_instance_classic_rdf();
 void AddSC_emerald_dragons();
 void AddSC_generic_creature();
 void AddSC_go_scripts();
@@ -1376,6 +1377,7 @@ void AddWorldScripts()
     AddSC_garrison_instance();
 
     AddSC_areatrigger_scripts();
+    AddSC_instance_classic_rdf();
     AddSC_emerald_dragons();
     AddSC_generic_creature();
     AddSC_go_scripts();
