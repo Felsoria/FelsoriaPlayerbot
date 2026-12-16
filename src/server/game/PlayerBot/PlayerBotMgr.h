@@ -388,6 +388,10 @@ public:
 private:
     bool m_UseConfiguredNormalLimit = false;
     int32 AvailableBotSlots() const;
+    void LoadNormalBotLevelRange();
+    bool IsNormalBotCharacterEligible(PlayerBotCharBaseInfo const& character) const;
+    bool HasNormalBotCharacter(PlayerBotBaseInfo const& account) const;
+    uint32 GetNormalBotLoginLevel(PlayerBotSession& session, Player const& player);
     enum class NormalAccountStep { Advanced, Waiting, Failed };
     NormalAccountStep CreateNormalBotAccount();
     void UpdateNormalBotStartup();
@@ -403,6 +407,9 @@ private:
     // Normal creation runs on the world thread with offline bot sessions.
     std::map<uint32, NormalBotCreate> m_NormalBotCreates;
     std::map<uint32, uint8> m_NormalBotCreateFailures;
+    bool m_NormalBotLevelRange = false;
+    uint32 m_NormalBotMinLevel = 110;
+    uint32 m_NormalBotMaxLevel = 110;
     uint32 m_LastNormalAccountNumber = 0;
     std::string m_PendingNormalAccountName;
     uint32 m_PendingNormalAccountSince = 0;
@@ -412,7 +419,7 @@ private:
 	bool ExistClassByRace(uint8 race, uint8 prof);
 	void InitializeCreatePlayerBotName();
 	std::string RandomName(uint8 race);
-	uint8 RandomRace(bool group, uint8 prof, uint32 targetLevel = 110);
+	uint8 RandomRace(bool group, uint8 prof, uint32 targetLevel = 110, bool requireServerStartLevel = true);
 	uint8 RandomSkinColor(uint8 race, uint8 gender, uint8 prof);
 	uint8 RandomFace(uint8 race, uint8 gender, uint8 skinColor, uint8 prof);
 	uint8 RandomHair(uint8 race, uint8 gender, uint8 prof);
