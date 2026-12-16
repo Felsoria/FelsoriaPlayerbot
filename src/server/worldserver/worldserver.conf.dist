@@ -3032,6 +3032,10 @@ PlayerBot.Enable = 1
 # Normal startup bot count and simultaneous login limit. Startup fills missing accounts and characters.
 # 0 starts no bots. -1 keeps the original Normal behavior.
 PlayerBot.Normal.MaxOnline = -1
+# Assign a stable level within the range on Normal bot login, subject to class and race requirements.
+PlayerBot.Normal.LevelRange.Enable = 0
+PlayerBot.Normal.MinLevel = 1
+PlayerBot.Normal.MaxLevel = 110
 
 # Provision bots on demand, with a separate reserve for dungeons and battlegrounds.
 LegionForge.DynamicBots.Enable = 1

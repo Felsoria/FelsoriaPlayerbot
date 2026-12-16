@@ -65,6 +65,7 @@ public:
 	static bool IsBetterEquip(Player* player, const ItemTemplate* itemTemplate, int32 rndPropID);
 	static void ClearUnknowMount(Player* player);
 	static uint32 CheckMaxLevel(uint32 level);
+	static uint32 MinimumBotLevel(uint8 race, uint8 playerClass);
 	static uint32 CheckBotLevel(Player const* player, uint32 level);
 	static bool IsBotFlyMountAura(uint32 aura);
 

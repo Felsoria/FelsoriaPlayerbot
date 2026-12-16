@@ -634,32 +634,29 @@ bool PlayerBotSetting::IsLevelAppropriateEquip(uint32 level, const ItemTemplate*
 	return item->ItemLevel <= maxItemLevel;
 }
 
+uint32 PlayerBotSetting::MinimumBotLevel(uint8 race, uint8 playerClass)
+{
+	if (playerClass == CLASS_DEMON_HUNTER)
+		return 98;
+	if (playerClass == CLASS_DEATH_KNIGHT)
+		return 55;
+
+	switch (race)
+	{
+	case RACE_NIGHTBORNE:
+	case RACE_HIGHMOUNTAIN_TAUREN:
+	case RACE_VOID_ELF:
+	case RACE_LIGHTFORGED_DRAENEI:
+		return 20;
+	default:
+		return 1;
+	}
+}
+
 uint32 PlayerBotSetting::CheckBotLevel(Player const* player, uint32 level)
 {
 	level = std::min<uint32>(110, CheckMaxLevel(level));
-	if (!player)
-		return level;
-
-	uint32 minimum = 1;
-	if (player->getClass() == CLASS_DEMON_HUNTER)
-		minimum = 98;
-	else if (player->getClass() == CLASS_DEATH_KNIGHT)
-		minimum = 55;
-	else
-	{
-		switch (player->getRace())
-		{
-		case RACE_NIGHTBORNE:
-		case RACE_HIGHMOUNTAIN_TAUREN:
-		case RACE_VOID_ELF:
-		case RACE_LIGHTFORGED_DRAENEI:
-			minimum = 20;
-			break;
-		default:
-			break;
-		}
-	}
-	return std::max(level, minimum);
+	return player ? std::max(level, MinimumBotLevel(player->getRace(), player->getClass())) : level;
 }
 
 bool PlayerBotSetting::IsBotFlyMountAura(uint32 aura)

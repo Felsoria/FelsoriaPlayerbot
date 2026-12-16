@@ -953,7 +953,7 @@ std::string PlayerBotMgr::RandomArenaName()
 {
     return "Arena" + std::to_string(urand(0, 100));
 }
-uint8 PlayerBotMgr::RandomRace(bool group, uint8 prof, uint32 targetLevel)
+uint8 PlayerBotMgr::RandomRace(bool group, uint8 prof, uint32 targetLevel, bool requireServerStartLevel)
 {
     static uint8 const playableRaces[] =
     {
@@ -977,7 +977,7 @@ uint8 PlayerBotMgr::RandomRace(bool group, uint8 prof, uint32 targetLevel)
             race == RACE_VOID_ELF || race == RACE_LIGHTFORGED_DRAENEI;
         if ((!allied || targetLevel >= 20) && raceEntry && raceEntry->StartingLevel <= targetLevel &&
             classEntry->StartingLevel <= targetLevel &&
-            uint32(sWorld->getIntConfig(CONFIG_START_PLAYER_LEVEL)) <= targetLevel &&
+            (!requireServerStartLevel || uint32(sWorld->getIntConfig(CONFIG_START_PLAYER_LEVEL)) <= targetLevel) &&
             PlayerBotRaceTeam(race) == (group ? TeamId::TEAM_ALLIANCE : TeamId::TEAM_HORDE) &&
             ExistClassByRace(race, prof))
             candidates[count++] = race;
@@ -1342,6 +1342,7 @@ void PlayerBotMgr::LoadPlayerBotBaseInfo()
             m_UseConfiguredNormalLimit = true;
             m_MaxOnlineBot = normalLimit;
         }
+        LoadNormalBotLevelRange();
     }
 
     if (DynamicBotsEnabled())
@@ -1648,6 +1649,58 @@ bool PlayerBotMgr::CanStartBotLogin() const
         return false;
 
     return !m_UseConfiguredNormalLimit || DynamicBotsEnabled() || AvailableBotSlots() > 0;
+}
+
+void PlayerBotMgr::LoadNormalBotLevelRange()
+{
+    m_NormalBotLevelRange = sConfigMgr->GetBoolDefault("PlayerBot.Normal.LevelRange.Enable", false);
+    if (!m_NormalBotLevelRange)
+        return;
+
+    int32 const minLevel = sConfigMgr->GetIntDefault("PlayerBot.Normal.MinLevel", 1);
+    int32 const maxLevel = sConfigMgr->GetIntDefault("PlayerBot.Normal.MaxLevel", 110);
+    if (minLevel < 1 || maxLevel > 110 || minLevel > maxLevel)
+    {
+        TC_LOG_ERROR(LOG_FILTER_WORLDSERVER, "Invalid Normal bot level range min=%d max=%d. Expected 1 <= min <= max <= 110.",
+            minLevel, maxLevel);
+        m_NormalBotLevelRange = false;
+        return;
+    }
+
+    m_NormalBotMinLevel = PlayerBotSetting::CheckMaxLevel(uint32(minLevel));
+    m_NormalBotMaxLevel = PlayerBotSetting::CheckMaxLevel(uint32(maxLevel));
+    m_UseConfiguredNormalLimit = true;
+    TC_LOG_INFO(LOG_FILTER_WORLDSERVER, "NORMAL_BOT_LEVEL_RANGE min=%u max=%u", m_NormalBotMinLevel, m_NormalBotMaxLevel);
+}
+
+bool PlayerBotMgr::IsNormalBotCharacterEligible(PlayerBotCharBaseInfo const& character) const
+{
+    return !m_NormalBotLevelRange ||
+        PlayerBotSetting::MinimumBotLevel(uint8(character.race), uint8(character.profession)) <= m_NormalBotMaxLevel;
+}
+
+bool PlayerBotMgr::HasNormalBotCharacter(PlayerBotBaseInfo const& account) const
+{
+    if (!m_NormalBotLevelRange)
+        return !account.characters.empty();
+
+    return std::any_of(account.characters.begin(), account.characters.end(),
+        [this](auto const& entry) { return IsNormalBotCharacterEligible(entry.second); });
+}
+
+uint32 PlayerBotMgr::GetNormalBotLoginLevel(PlayerBotSession& session, Player const& player)
+{
+    if (!m_NormalBotLevelRange || DynamicBotsEnabled() || session.IsAccountBotSession() ||
+        !GetPlayerBotAccountInfo(session.GetAccountId()))
+        return 110;
+
+    uint32 const minimum = std::max(m_NormalBotMinLevel,
+        PlayerBotSetting::MinimumBotLevel(player.getRace(), player.getClass()));
+    if (minimum > m_NormalBotMaxLevel)
+        return 110; // Activity-specific logins can still use their own level schedule.
+
+    // Consecutive character IDs distribute evenly and a relog keeps the same level.
+    return minimum + player.GetGUIDLow() % (m_NormalBotMaxLevel - minimum + 1);
 }
 
 uint32 PlayerBotMgr::GetDynamicBotTargetLevel(uint32 accountId) const
@@ -4483,7 +4536,7 @@ void PlayerBotMgr::OnPlayerBotLogin(WorldSession* pSession, Player* pPlayer)
         uint32 const dynamicLevel = GetDynamicBotTargetLevel(pSession->GetAccountId());
         uint32 const targetLevel = dynamicLevel
             ? PlayerBotSetting::CheckBotLevel(pPlayer, dynamicLevel)
-            : 110;
+            : GetNormalBotLoginLevel(*pBotSession, *pPlayer);
         uint32 specializationId = 0;
         if (dynamicLevel)
         {
@@ -4662,12 +4715,13 @@ void PlayerBotMgr::AllPlayerBotRandomLogin(const char* name)
         return;
 
     std::set<uint32> scheduledAccounts;
+    bool const useLevelRange = m_NormalBotLevelRange && !DynamicBotsEnabled();
 
     auto LoginCharacter =
-        [this, &needOnline, &scheduledAccounts]
+        [this, useLevelRange, &needOnline, &scheduledAccounts]
         (PlayerBotBaseInfo* pInfo, PlayerBotCharBaseInfo& charInfo) -> bool
     {
-        if (!pInfo || needOnline <= 0)
+        if (!pInfo || needOnline <= 0 || (useLevelRange && !IsNormalBotCharacterEligible(charInfo)))
             return false;
 
         if (scheduledAccounts.find(pInfo->id) != scheduledAccounts.end())
@@ -4838,8 +4892,12 @@ void PlayerBotMgr::AllPlayerBotRandomLogin(const char* name)
         if (scheduledAccounts.find(pInfo->id) != scheduledAccounts.end())
             continue;
 
-        PlayerBotCharBaseInfo& charInfo = pInfo->characters.begin()->second;
-        LoginCharacter(pInfo, charInfo);
+        auto character = pInfo->characters.begin();
+        if (useLevelRange)
+            character = std::find_if(character, pInfo->characters.end(),
+                [this](auto const& entry) { return IsNormalBotCharacterEligible(entry.second); });
+        if (character != pInfo->characters.end())
+            LoginCharacter(pInfo, character->second);
     }
 }
 void PlayerBotMgr::AllPlayerBotLogout()
@@ -6695,10 +6753,10 @@ void PlayerBotMgr::QueueNormalBotCharacters(std::size_t target)
     for (auto const& entry : m_idPlayerBotBase)
     {
         auto const& characters = entry.second->characters;
-        if (!characters.empty())
+        if (HasNormalBotCharacter(*entry.second))
             ++assigned;
         for (auto const& character : characters)
-            if (character.second.profession < MAX_CLASSES)
+            if (character.second.profession < MAX_CLASSES && IsNormalBotCharacterEligible(character.second))
                 ++classCounts[character.second.profession];
     }
 
@@ -6715,7 +6773,7 @@ void PlayerBotMgr::QueueNormalBotCharacters(std::size_t target)
             break;
 
         uint32 const id = entry.first;
-        if (!entry.second->characters.empty() || m_NormalBotCreates.count(id))
+        if (HasNormalBotCharacter(*entry.second) || m_NormalBotCreates.count(id))
             continue;
 
         auto failed = m_NormalBotCreateFailures.find(id);
@@ -6733,7 +6791,8 @@ void PlayerBotMgr::QueueNormalBotCharacters(std::size_t target)
             profession = *std::min_element(std::begin(standardClasses), std::end(standardClasses),
                 [&classCounts](uint8 lhs, uint8 rhs) { return classCounts[lhs] < classCounts[rhs]; });
             for (uint8 priority : NormalPriorityBotClasses)
-                if (classCounts[priority] < 12)
+                if (classCounts[priority] < 12 &&
+                    (!m_NormalBotLevelRange || PlayerBotSetting::MinimumBotLevel(RACE_HUMAN, priority) <= m_NormalBotMaxLevel))
                 {
                     profession = priority;
                     break;
@@ -6741,15 +6800,17 @@ void PlayerBotMgr::QueueNormalBotCharacters(std::size_t target)
         }
 
         bool const alliance = urand(0, 1) != 0;
+        uint32 const raceLevelLimit = m_NormalBotLevelRange ? m_NormalBotMaxLevel : 110;
         uint8 const race = failed == m_NormalBotCreateFailures.end()
-            ? RandomRace(alliance, profession) : uint8(alliance ? RACE_HUMAN : RACE_ORC);
+            ? RandomRace(alliance, profession, raceLevelLimit, !m_NormalBotLevelRange)
+            : uint8(alliance ? RACE_HUMAN : RACE_ORC);
         if (race == RACE_NONE)
         {
             ++m_NormalBotCreateFailures[id];
             continue;
         }
 
-        auto packet = BuildCreatePlayerData(alliance, profession, 110, race);
+        auto packet = BuildCreatePlayerData(alliance, profession, raceLevelLimit, race);
         WorldPackets::Character::CreateChar command(std::move(packet));
         command.Read();
         if (!command.CreateInfo || command.CreateInfo->Name.empty())
@@ -6802,7 +6863,7 @@ void PlayerBotMgr::UpdateNormalBotStartup()
     std::size_t const target = std::max<int32>(m_MaxOnlineBot, 0);
     std::size_t const accountsBefore = m_idPlayerBotBase.size();
     std::size_t const ready = std::count_if(m_idPlayerBotBase.begin(), m_idPlayerBotBase.end(),
-        [](auto const& entry) { return !entry.second->characters.empty(); });
+        [this](auto const& entry) { return HasNormalBotCharacter(*entry.second); });
     if (ready < target)
     {
         for (std::size_t i = 0; i < NormalBotStartupBatch && m_idPlayerBotBase.size() < target &&
@@ -6833,7 +6894,7 @@ void PlayerBotMgr::UpdateNormalBotStartup()
         for (auto const& entry : m_idPlayerBotBase)
         {
             auto const failed = m_NormalBotCreateFailures.find(entry.first);
-            if (entry.second->characters.empty() &&
+            if (!HasNormalBotCharacter(*entry.second) &&
                 (failed == m_NormalBotCreateFailures.end() || failed->second < NormalBotCreateAttempts))
             {
                 auto const session = sWorld->FindSession(entry.first);
