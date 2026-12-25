@@ -300,7 +300,7 @@ InstanceSaveManager::InstResetEvent::InstResetEvent(): difficulty(DIFFICULTY_NOR
 {
 }
 
-InstanceSaveManager::InstResetEvent::InstResetEvent(uint8 t, uint32 _mapid, Difficulty d, uint16 _instanceid): difficulty(d), mapid(_mapid), instanceId(_instanceid), type(t)
+InstanceSaveManager::InstResetEvent::InstResetEvent(uint8 t, uint32 _mapid, Difficulty d, uint32 _instanceid): difficulty(d), mapid(_mapid), instanceId(_instanceid), type(t)
 {
 }
 
@@ -367,7 +367,7 @@ void InstanceSaveManager::ScheduleReset(bool add, time_t time, InstResetEvent ev
             }
 
             if (itr == m_resetTimeQueue.end())
-                TC_LOG_ERROR(LOG_FILTER_GENERAL, "InstanceSaveManager::ScheduleReset: cannot cancel the reset, the event(%d, %d, %d) was not found!", event.type, event.mapid, event.instanceId);
+                TC_LOG_ERROR(LOG_FILTER_GENERAL, "InstanceSaveManager::ScheduleReset: cannot cancel the reset, the event(%d, %d, %u) was not found!", event.type, event.mapid, event.instanceId);
         }
     }
     else
