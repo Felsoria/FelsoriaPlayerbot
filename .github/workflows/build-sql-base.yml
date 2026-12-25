@@ -59,11 +59,11 @@ jobs:
             --updates sql/updates --container "$DB_CONTAINER" --commit "$GITHUB_SHA" \
             --output "$RUNNER_TEMP/felsoria-output/Felsoria-Developer-V2-SQL-${GITHUB_SHA:0:12}.zip"
 
-      - name: Verify permanent character item cleanup
-        run: python3 .github/scripts/test-character-item-delete.py --container "$DB_CONTAINER"
-
       - name: Verify preserved Classic RDF SQL fixes
         run: python3 .github/scripts/test-classic-rdf-sql.py --container "$DB_CONTAINER"
+
+      - name: Verify permanent character item cleanup
+        run: python3 .github/scripts/test-character-item-delete.py --container "$DB_CONTAINER"
 
       - name: Upload the generated SQL package
         uses: actions/upload-artifact@v7.0.2
