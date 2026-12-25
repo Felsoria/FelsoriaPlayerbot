@@ -193,6 +193,7 @@ m_lastClearCtrlTick(0)
 
 BotBGAI::~BotBGAI()
 {
+	delete pHorrorState;
 	delete m_Movement;
 }
 

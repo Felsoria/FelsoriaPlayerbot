@@ -128,6 +128,8 @@ m_HasReset(false)
 
 BotGroupAI::~BotGroupAI()
 {
+	delete pHorrorState;
+	delete m_Movement;
 	if (m_VehicleMovement3D)
 	{
 		delete m_VehicleMovement3D;
