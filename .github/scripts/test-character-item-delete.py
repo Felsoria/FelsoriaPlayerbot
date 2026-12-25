@@ -77,7 +77,13 @@ def main():
     if not args.sqlite_dump:
         command += ['--user=root', '--batch', '--skip-column-names', '--database=characters']
     plan = deletion_sql(args.source_root)
-    script = [f'CREATE TEMPORARY TABLE {table} LIKE characters.{table};' for table in TABLES]
+    # MySQL rejects CREATE TEMPORARY TABLE x LIKE characters.x (alias collision).
+    # Distinct fixture names also keep every DML statement away from real tables.
+    prefix = '' if args.sqlite_dump else 'ci_'
+    def fixture_names(sql):
+        return re.sub(r'\b(' + '|'.join(TABLES) + r')\b',
+                      lambda match: prefix + match[0], sql)
+    script = [f'CREATE TEMPORARY TABLE {prefix}{table} LIKE characters.{table};' for table in TABLES]
     cases = [('collision', 42, False, False, False),
              ('wide_guid', 2**40 + 42, False, False, False),
              ('empty_owner', 42, True, False, False),
@@ -85,18 +91,18 @@ def main():
              ('transferred_item', 42, False, True, False)]
     expected_deletions = {}
     for name, owner, empty, transferred, rollback in cases:
-        script.extend(f'TRUNCATE TABLE {table};' for table in TABLES)
+        script.extend(f'TRUNCATE TABLE {prefix}{table};' for table in TABLES)
         setup, deleted = fixture(owner, empty, transferred)
         expected_deletions[name] = set() if rollback else deleted
-        script += setup
+        script += [fixture_names(sql) for sql in setup]
         for stage in ['before', 'after']:
             if stage == 'after':
                 script.append('START TRANSACTION;')
-                script.extend(sql.replace('?', str(owner)) + ';' for sql in plan)
+                script.extend(fixture_names(sql.replace('?', str(owner))) + ';' for sql in plan)
                 script.append('ROLLBACK;' if rollback else 'COMMIT;')
             for table in TABLES:
                 key = 'guid' if table == 'item_instance' else 'itemGuid'
-                script.append(f"SELECT '{stage}','{name}','{table}',t.* FROM {table} t ORDER BY {key};")
+                script.append(f"SELECT '{stage}','{name}','{table}',t.* FROM {prefix}{table} t ORDER BY {key};")
     if args.sqlite_dump:
         # This adapter checks fixtures and deletion order, not MySQL's JOIN DELETE execution.
         db = sqlite3.connect(':memory:', isolation_level=None)
