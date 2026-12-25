@@ -15,6 +15,7 @@ TABLES = (
     'item_instance', 'item_instance_gems', 'item_instance_artifact',
     'item_instance_artifact_powers', 'item_instance_modifiers',
     'item_instance_transmog', 'item_instance_relics',
+    'character_currency', 'character_void_storage',
 )
 
 
@@ -55,7 +56,23 @@ def fixture(owner, empty=False, transferred=False):
             f'INSERT INTO item_instance_transmog (itemGuid,itemModifiedAppearanceAllSpecs) VALUES ({item},456);',
             f"INSERT INTO item_instance_relics (itemGuid,char_guid,first_relic,second_relic,third_relic) VALUES ({item},{item_owner},'one','two','three');",
         ])
-    return sql, deleted
+    removed = {table: set(deleted) for table in TABLES}
+    # Saved artifact progression can outlive a physical weapon and must still
+    # be removed when its character is permanently deleted.
+    for item, item_owner in [(900000, owner), (900001, 99)]:
+        sql.extend([
+            f'INSERT INTO item_instance_artifact (itemGuid,xp,artifactAppearanceId,itemEntry,char_guid) VALUES ({item},12345,456,60000,{item_owner});',
+            f'INSERT INTO item_instance_artifact_powers (itemGuid,artifactPowerId,purchasedRank,itemEntry,char_guid) VALUES ({item},789,2,60000,{item_owner});',
+        ])
+    for table in ['item_instance_artifact', 'item_instance_artifact_powers']:
+        removed[table].add('900000')
+    sql.extend([
+        f'INSERT INTO character_currency (guid,currency,total_count) VALUES ({owner},1,123),(99,1,456);',
+        f'INSERT INTO character_void_storage (itemId,playerGuid,itemEntry,slot) VALUES (7001,{owner},123,1),(7002,99,456,1);',
+    ])
+    removed['character_currency'] = {str(owner)}
+    removed['character_void_storage'] = {'7001'}
+    return sql, removed
 
 
 def main():
@@ -93,7 +110,7 @@ def main():
     for name, owner, empty, transferred, rollback in cases:
         script.extend(f'TRUNCATE TABLE {prefix}{table};' for table in TABLES)
         setup, deleted = fixture(owner, empty, transferred)
-        expected_deletions[name] = set() if rollback else deleted
+        expected_deletions[name] = {table: set() for table in TABLES} if rollback else deleted
         script += [fixture_names(sql) for sql in setup]
         for stage in ['before', 'after']:
             if stage == 'after':
@@ -101,7 +118,8 @@ def main():
                 script.extend(fixture_names(sql.replace('?', str(owner))) + ';' for sql in plan)
                 script.append('ROLLBACK;' if rollback else 'COMMIT;')
             for table in TABLES:
-                key = 'guid' if table == 'item_instance' else 'itemGuid'
+                key = {'item_instance': 'guid', 'character_currency': 'guid',
+                       'character_void_storage': 'itemId'}.get(table, 'itemGuid')
                 script.append(f"SELECT '{stage}','{name}','{table}',t.* FROM {prefix}{table} t ORDER BY {key};")
     if args.sqlite_dump:
         # This adapter checks fixtures and deletion order, not MySQL's JOIN DELETE execution.
@@ -140,12 +158,12 @@ def main():
     for name, *_ in cases:
         for table in TABLES:
             before = snapshots['before', name, table]
-            expected = [row for row in before if row[0] not in expected_deletions[name]]
+            expected = [row for row in before if row[0] not in expected_deletions[name][table]]
             actual = snapshots['after', name, table]
             if actual != expected:
                 raise AssertionError(f'{name}: {table}: expected {expected!r}, got {actual!r}')
-        print(f'PASS {name}: all seven item tables preserve unrelated rows and exact values')
-    print('PASS character item cleanup: 5 scenarios, real source SQL and transaction order')
+        print(f'PASS {name}: all nine tables preserve unrelated rows and exact values')
+    print('PASS permanent character cleanup: 5 scenarios, real source SQL and transaction order')
 
 
 if __name__ == '__main__':
