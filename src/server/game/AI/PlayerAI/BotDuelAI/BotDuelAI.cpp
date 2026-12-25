@@ -62,6 +62,7 @@ m_lastClearCtrlTick(0)
 
 BotDuelAI::~BotDuelAI()
 {
+	delete pHorrorState;
 	delete m_Movement;
 }
 

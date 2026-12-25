@@ -426,7 +426,7 @@ class BotAIFlee
 
 public:
 	BotAIFlee(Player* self) : me(self), m_FleeTarget(NULL), m_FleeTick(0), m_cruxTime(0) {}
-	~BotAIFlee() {}
+	~BotAIFlee() { Clear(); }
 
 	void Clear() { if (m_FleeTarget) { delete m_FleeTarget; m_FleeTarget = NULL; } m_FleeTick = 0; m_cruxTime = 0; }
 	bool Fleeing() { return m_FleeTarget != NULL; }
@@ -453,7 +453,7 @@ class BotAIIDLEMovement
 {
 public:
 	BotAIIDLEMovement(Player* self) : me(self), m_IDLETarget(NULL), m_IDLETick(0), m_DynamicPauseTicks(0) {}
-	~BotAIIDLEMovement() {}
+	~BotAIIDLEMovement() { Clear(); }
 
 	void Clear() { if (m_IDLETarget) { delete m_IDLETarget; m_IDLETarget = NULL; } m_IDLETick = 0; m_DynamicPauseTicks = 0; }
 	bool Moveing() { return m_IDLETarget != NULL; }
@@ -473,7 +473,7 @@ class BotAICruxMovement
 {
 public:
 	BotAICruxMovement(Player* self) : me(self), m_MovementTarget(NULL), m_LastFleeDistance(0) {}
-	~BotAICruxMovement() {}
+	~BotAICruxMovement() { ClearMovement(); }
 
 	void ClearMovement() { if (m_MovementTarget) { delete m_MovementTarget; m_MovementTarget = NULL; } m_LastFleeDistance = 0; }
 	bool HasCruxMovement() { return m_MovementTarget != NULL; }
@@ -491,7 +491,7 @@ class BotAITankTarget
 {
 public:
 	BotAITankTarget(Player* self) : me(self), m_MovementTarget(NULL), m_MovementTick(0) {}
-	~BotAITankTarget() {}
+	~BotAITankTarget() { ClearTarget(); }
 
 	void ClearTarget();
 	void SetMovement(Position& pos);

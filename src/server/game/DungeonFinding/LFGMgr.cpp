@@ -776,8 +776,8 @@ void LFGMgr::LeaveLfg(ObjectGuid guid, uint32 queueId)
                 GuidSet const& players = GetPlayers(gguid);
                 for (auto player : players)
                 {
-                    SetState(player, LFG_STATE_NONE, queueId);
                     SendLfgUpdateParty(player, LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE, GetSelectedDungeons(player, queueId)));
+                    SetState(player, LFG_STATE_NONE, queueId);
                 }
 
                 LFGQueue& queue = GetQueue(gguid, queueId);
@@ -817,17 +817,25 @@ void LFGMgr::LeaveLfg(ObjectGuid guid, uint32 queueId)
             break;
         }
         case LFG_STATE_NONE:
+        {
+            // Stale queue entry: the ticket survives SetState(NONE), so the client can still be told to drop it
+            LfgDungeonSet dungeons;
+            dungeons.insert(queueId);
+            SendLfgUpdatePlayer(guid, LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE, dungeons));
+            RemoveFromQueue(guid, queueId);
+            break;
+        }
         case LFG_STATE_RAIDBROWSER:
             break;
         case LFG_STATE_DUNGEON:
         case LFG_STATE_FINISHED_DUNGEON:
         case LFG_STATE_BOOT:
         {
+            SendLfgUpdatePlayer(guid, LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE, GetSelectedDungeons(guid, queueId)));
+
             if (guid != gguid) // Player
                 SetState(guid, LFG_STATE_NONE, queueId);
 
-            SendLfgUpdatePlayer(guid, LfgUpdateData(LFG_UPDATETYPE_PROPOSAL_BEGIN, GetSelectedDungeons(guid, queueId)));
-            SendLfgUpdatePlayer(guid, LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE, GetSelectedDungeons(guid, queueId)));
             LFGQueue& queue = GetQueue(guid, queueId);
             queue.RemoveFromQueue(guid);
             RemoveFromQueue(guid, queueId);
@@ -1159,6 +1167,9 @@ void LFGMgr::MakeNewGroup(LfgProposal const& proposal)
             SetQueueId(gguid, proposal.queueId);
             SetState(gguid, LFG_STATE_DUNGEON, proposal.queueId);
             SetLfgGroup(pguid, gguid, proposal.queueId);
+            SetGroup(pguid, gguid, proposal.queueId);
+            AddPlayerToGroup(gguid, pguid);
+            SetLeader(gguid, pguid);
 
             if (dungeon->dbc->GetInternalType() == LFG_TYPE_RAID)
                 grp->SetRaidDifficultyID(Difficulty(dungeon->difficulty));
@@ -1238,7 +1249,7 @@ void LFGMgr::UpdateProposal(WorldPackets::LFG::ProposalResponse response, Object
     bool sendUpdate = proposal.state != LFG_PROPOSAL_SUCCESS;
     proposal.state = LFG_PROPOSAL_SUCCESS;
 
-    LFGQueue& queue = GetQueue(response.Ticket.RequesterGuid, response.Ticket.Id);
+    LFGQueue& queue = GetQueue(RequesterGuid, proposal.queueId); // bot/test responses may carry no ticket
     for (LfgProposalPlayerContainer::const_iterator it = proposal.players.begin(); it != proposal.players.end(); ++it)
     {
         ObjectGuid pguid = it->first;
@@ -1293,6 +1304,18 @@ void LFGMgr::UpdateProposal(WorldPackets::LFG::ProposalResponse response, Object
 
     for (GuidList::const_iterator it = proposal.queues.begin(); it != proposal.queues.end(); ++it)
         queue.RemoveFromQueue(*it);
+
+    for (auto const& itPlayer : proposal.players)
+    {
+        auto itQueues = PlayerDungeons.find(itPlayer.first);
+        if (itQueues == PlayerDungeons.end())
+            continue;
+
+        std::set<uint32> const queues = itQueues->second;
+        for (uint32 otherQueue : queues)
+            if (otherQueue != proposal.queueId)
+                LeaveLfg(itPlayer.first, otherQueue);
+    }
 
     MakeNewGroup(proposal);
     ProposalsStore.erase(itProposal);
@@ -1472,6 +1495,41 @@ void LFGMgr::UpdateBoot(ObjectGuid gguid, ObjectGuid guid, bool accept)
 
 void LFGMgr::TeleportPlayer(Player* player, bool out, bool fromOpcode /*= false*/)
 {
+    if (out)
+    {
+        // Leaving must not depend on LFG group data: it may already be gone (left or disbanded group)
+        if (!player->GetMap()->IsDungeon())
+        {
+            player->SendLfgTeleportError(uint8(LFG_TELEPORTERROR_INVALID_LOCATION));
+            return;
+        }
+
+        player->AddDelayedEvent(100, [player]() -> void
+        {
+            if (!player || !player->IsInWorld() || player->IsBeingTeleported())
+                return;
+
+            if (!player->isAlive())
+            {
+                player->ResurrectPlayer(1.0f);
+                player->SpawnCorpseBones();
+            }
+
+            player->ForceChangeTalentGroup(player->GetLastActiveSpec(true));
+
+            player->ScheduleDelayedOperation(DELAYED_BG_MOUNT_RESTORE);
+            player->ScheduleDelayedOperation(DELAYED_BG_TAXI_RESTORE);
+            player->ScheduleDelayedOperation(DELAYED_BG_GROUP_RESTORE);
+
+            uint32 entryMap = player->GetBattlegroundEntryPoint().GetMapId();
+            if (entryMap == 0xFFFFFFFF || entryMap == player->GetMapId()) // no usable entry point
+                player->TeleportTo(player->m_homebindMapId, player->m_homebindX, player->m_homebindY, player->m_homebindZ, 0.0f);
+            else
+                player->SafeTeleport(player->GetBattlegroundEntryPoint());
+        });
+        return;
+    }
+
     LFGDungeonData const* dungeon = nullptr;
     Group* group = player->GetGroup();
 
@@ -1482,38 +1540,6 @@ void LFGMgr::TeleportPlayer(Player* player, bool out, bool fromOpcode /*= false*
     {
         TC_LOG_DEBUG(LOG_FILTER_LFG, "TeleportPlayer: Player %s not in group/lfggroup or dungeon not found!", player->GetName());
         player->SendLfgTeleportError(uint8(LFG_TELEPORTERROR_INVALID_LOCATION));
-        return;
-    }
-
-    if (out)
-    {
-        TC_LOG_DEBUG(LOG_FILTER_LFG, "TeleportPlayer: Player %s is being teleported out. Current Map %u - Expected Map %u", player->GetName(), player->GetMapId(), uint32(dungeon->map));
-        if (player->GetMapId() == uint32(dungeon->map))
-        {
-            player->AddDelayedEvent(100, [player]() -> void
-            {
-                if (!player || !player->IsInWorld())
-                    return;
-
-                if (player->IsBeingTeleported())
-                    return;
-
-                if (!player->isAlive())
-                {
-                    player->ResurrectPlayer(1.0f);
-                    player->SpawnCorpseBones();
-                }
-
-                player->ForceChangeTalentGroup(player->GetLastActiveSpec(true));
-
-                player->ScheduleDelayedOperation(DELAYED_BG_MOUNT_RESTORE);
-                player->ScheduleDelayedOperation(DELAYED_BG_TAXI_RESTORE);
-                player->ScheduleDelayedOperation(DELAYED_BG_GROUP_RESTORE);
-
-                player->SafeTeleport(player->GetBattlegroundEntryPoint());
-            });
-        }
-
         return;
     }
 
@@ -1660,11 +1686,11 @@ void LFGMgr::TeleportPlayer(Player* player, bool out, bool fromOpcode /*= false*
 
 void LFGMgr::SendUpdateStatus(ObjectGuid guid, LfgUpdateData const& updateData, bool Suspended)
 {
-    if (!HasQueue(guid))
-        return;
-
     Player* player = ObjectAccessor::FindPlayer(guid);
     if (!player)
+        return;
+
+    if (!HasQueue(guid))
         return;
 
     ObjectGuid gguid = player->GetGroup() ? player->GetGroup()->GetGUID() : player->GetGUID();
@@ -2363,8 +2389,9 @@ void LFGMgr::RemoveGroupData(ObjectGuid guid)
         SetLfgGroup(player, ObjectGuid::Empty, queueId);
         if (state != LFG_STATE_PROPOSAL)
         {
-            SetState(player, LFG_STATE_NONE, queueId);
             SendLfgUpdateParty(guid2, LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE, GetSelectedDungeons(guid2, queueId)));
+            SetState(player, LFG_STATE_NONE, queueId);
+            RemoveFromQueue(guid2, queueId);
         }
     }
 
@@ -2638,6 +2665,10 @@ void LFGMgr::SendLfgUpdateProposal(ObjectGuid guid, LfgProposal const& proposal)
 
 void LFGMgr::SendLfgQueueStatus(ObjectGuid guid, LfgQueueStatusData const& data)
 {
+    // A queue status after the group was formed would bring "In Queue" back on the client
+    if (GetState(guid, GetQueueId(data.dungeonId & 0xFFFFF)) != LFG_STATE_QUEUED)
+        return;
+
     if (auto player = ObjectAccessor::FindPlayer(guid))
     {
         WorldPackets::LFG::QueueStatus status;
@@ -2806,10 +2837,12 @@ LfgUpdateData LFGMgr::GetLfgStatus(ObjectGuid guid, uint32 queueId)
         case LFG_STATE_ROLECHECK:
         case LFG_STATE_PROPOSAL:
         case LFG_STATE_RAIDBROWSER:
+            updateType = LFG_UPDATETYPE_UPDATE_STATUS;
+            break;
         case LFG_STATE_DUNGEON:
         case LFG_STATE_FINISHED_DUNGEON:
         case LFG_STATE_BOOT:
-            updateType = LFG_UPDATETYPE_UPDATE_STATUS;
+            updateType = LFG_UPDATETYPE_REMOVED_FROM_QUEUE;
             break;
         case LFG_STATE_WAITE:
             updateType = LFG_UPDATETYPE_PAUSE;
@@ -2906,7 +2939,10 @@ bool LFGMgr::inLfgDungeonMap(ObjectGuid guid, uint32 map, Difficulty difficulty,
     if (uint32 dungeonId = GetDungeon(guid, true))
         if (auto dungeon = GetLFGDungeon(dungeonId))
             if (uint32(dungeon->map) == map && dungeon->difficulty == difficulty)
+            {
+                queueId = GetQueueId(guid, dungeonId);
                 return true;
+            }
 
     return false;
 }
@@ -3126,6 +3162,11 @@ void LFGMgr::StartAllOtherQueue(ObjectGuid guid, uint32 queueId)
         if (queueId == queue)
             continue;
 
+        // Callers may pass queueId 0 (e.g. around teleports): never pause or resume a queue that already formed its group
+        LfgState const current = GetState(guid, queue);
+        if (current == LFG_STATE_DUNGEON || current == LFG_STATE_FINISHED_DUNGEON || current == LFG_STATE_BOOT)
+            continue;
+
         if (GetState(guid, queue) != LFG_STATE_QUEUED)
             TC_LOG_INFO(LOG_FILTER_LFG, "RDF_QUEUE_RESUME guid=%s queue=%u causeQueue=%u",
                 guid.ToString().c_str(), queue, queueId);
@@ -3145,6 +3186,11 @@ void LFGMgr::StopAllOtherQueue(ObjectGuid guid, uint32 queueId)
         if (queueId == queue)
             continue;
 
+        // Callers may pass queueId 0 (e.g. around teleports): never pause or resume a queue that already formed its group
+        LfgState const current = GetState(guid, queue);
+        if (current == LFG_STATE_DUNGEON || current == LFG_STATE_FINISHED_DUNGEON || current == LFG_STATE_BOOT)
+            continue;
+
         if (GetState(guid, queue) != LFG_STATE_WAITE)
             TC_LOG_INFO(LOG_FILTER_LFG, "RDF_QUEUE_PAUSE guid=%s queue=%u causeQueue=%u",
                 guid.ToString().c_str(), queue, queueId);
@@ -3160,7 +3206,9 @@ void LFGMgr::SendLfgUpdateQueue(ObjectGuid guid)
         return;
 
     for (auto& queue : it->second)
-        sLFGMgr->SendLfgUpdatePlayer(guid, sLFGMgr->GetLfgStatus(guid, queue), true);
+    {
+        SendLfgUpdatePlayer(guid, GetLfgStatus(guid, queue), GetState(guid, queue) == LFG_STATE_WAITE);
+    }
 }
 
 
