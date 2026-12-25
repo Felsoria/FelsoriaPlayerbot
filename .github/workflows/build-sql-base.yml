@@ -33,10 +33,10 @@ jobs:
           g++ -std=c++14 -Wall -Wextra -Werror -I dep/CascLib/src .github/scripts/test-db2-extraction.cpp -o "$RUNNER_TEMP/felsoria-db2-test"
           "$RUNNER_TEMP/felsoria-db2-test" "$RUNNER_TEMP/felsoria-db2-fixtures"
           python3 .github/scripts/test-build-sql-base.py
+          python3 .github/scripts/test-player-ai-destruction.py --sanitizers
           g++ -std=c++14 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -I src/common -I src/common/Utilities -I src/server/game/PlayerBot .github/scripts/test-bot-ai-retirement.cpp src/common/Utilities/EventProcessor.cpp -o "$RUNNER_TEMP/felsoria-ai-retirement-test"
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "$RUNNER_TEMP/felsoria-ai-retirement-test"
           python3 .github/scripts/test-bot-ai-owned-memory.py --sanitizers
-          python3 .github/scripts/test-player-ai-destruction.py --sanitizers
           python3 .github/scripts/test-publish-sql-release.py
 
       - name: Download the pinned baseline from the single release
