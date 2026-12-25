@@ -67,7 +67,7 @@ def fixture(owner, empty=False, transferred=False):
     for table in ['item_instance_artifact', 'item_instance_artifact_powers']:
         removed[table].add('900000')
     sql.extend([
-        f'INSERT INTO character_currency (guid,currency,total_count) VALUES ({owner},1,123),(99,1,456);',
+        f'INSERT INTO character_currency (guid,currency,total_count,week_count,season_total,flags,curentcap) VALUES ({owner},1,123,0,0,0,0),(99,1,456,0,0,0,0);',
         f'INSERT INTO character_void_storage (itemId,playerGuid,itemEntry,slot) VALUES (7001,{owner},123,1),(7002,99,456,1);',
     ])
     removed['character_currency'] = {str(owner)}
