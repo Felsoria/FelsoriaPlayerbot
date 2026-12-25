@@ -33,6 +33,7 @@ jobs:
           g++ -std=c++14 -Wall -Wextra -Werror -I dep/CascLib/src .github/scripts/test-db2-extraction.cpp -o "$RUNNER_TEMP/felsoria-db2-test"
           "$RUNNER_TEMP/felsoria-db2-test" "$RUNNER_TEMP/felsoria-db2-fixtures"
           python3 .github/scripts/test-build-sql-base.py
+          python3 .github/scripts/test-battlepay-collections.py
           python3 .github/scripts/test-publish-sql-release.py
 
       - name: Download the pinned baseline from the single release
@@ -55,6 +56,9 @@ jobs:
             --baseline "$RUNNER_TEMP/felsoria-base/$BASE_ASSET" \
             --updates sql/updates --container "$DB_CONTAINER" --commit "$GITHUB_SHA" \
             --output "$RUNNER_TEMP/felsoria-output/Felsoria-Developer-V2-SQL-${GITHUB_SHA:0:12}.zip"
+
+      - name: Verify the BattlePay catalog
+        run: python3 .github/scripts/test-battlepay-catalog.py --container "$DB_CONTAINER"
 
       - name: Upload the generated SQL package
         uses: actions/upload-artifact@v7.0.2

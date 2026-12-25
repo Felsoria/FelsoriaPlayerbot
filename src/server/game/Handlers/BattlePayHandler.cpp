@@ -727,6 +727,12 @@ auto MakePurchase = [](ObjectGuid targetCharacter, uint32 clientToken , uint32 p
 
     auto const& product = sBattlePayDataStore->GetProduct(purchase.ProductID);
     purchase.CurrentPrice = product.CurrentPriceFixedPoint;
+    if ((product.WebsiteType == Battlepay::BattlePet || product.WebsiteType == Battlepay::ItemMount) &&
+        (product.Items.empty() || !mgr->ProductFilter(product)))
+    {
+        SendStartPurchaseResponse(session, purchase, Battlepay::Error::PurchaseDenied);
+        return;
+    }
     if (levelBoost && (product.WebsiteType != Battlepay::CharacterBoost || !purchase.CurrentPrice))
     {
         TC_LOG_ERROR(LOG_FILTER_SQL, "FELSORIA_LEVEL_BOOST_INVALID_PRODUCT product=%u", productID);
@@ -759,7 +765,7 @@ auto MakePurchase = [](ObjectGuid targetCharacter, uint32 clientToken , uint32 p
         return;
     }
 
-    if (!levelBoost && !product.Items.empty())
+    if (!levelBoost && product.WebsiteType != Battlepay::BattlePet && !product.Items.empty())
     {
         if (product.Items.size() > GetBagsFreeSlots(player))
         {
@@ -787,7 +793,7 @@ auto MakePurchase = [](ObjectGuid targetCharacter, uint32 clientToken , uint32 p
     if (!levelBoost)
         for (auto itr : product.Items)
         {
-            if (!mgr->AlreadyOwnProduct(itr.ItemID))
+            if (!mgr->AlreadyOwnProduct(itr.ItemID, product.WebsiteType))
                 continue;
 
             std::ostringstream data;
@@ -877,6 +883,12 @@ void WorldSession::HandleBattlePayConfirmPurchase(WorldPackets::BattlePay::Confi
     purchase->Status = Battlepay::UpdateStatus::Finish;
 
     auto const& product = sBattlePayDataStore->GetProduct(purchase->ProductID);
+    if ((product.WebsiteType == Battlepay::BattlePet || product.WebsiteType == Battlepay::ItemMount) &&
+        (product.Items.empty() || !GetBattlePayMgr()->ProductFilter(product)))
+    {
+        SendPurchaseUpdate(this, *purchase, Battlepay::Error::PurchaseDenied);
+        return;
+    }
     if (!product.ScriptName.empty())
     {
         std::string reason;
@@ -947,7 +959,7 @@ void WorldSession::HandleBattlePayConfirmPurchase(WorldPackets::BattlePay::Confi
         return;
     }
 
-    if (!product.Items.empty())
+    if (product.WebsiteType != Battlepay::BattlePet && !product.Items.empty())
     {
         if (product.Items.size() > GetBagsFreeSlots(player))
         {
@@ -961,7 +973,7 @@ void WorldSession::HandleBattlePayConfirmPurchase(WorldPackets::BattlePay::Confi
 
     for (auto itr : product.Items)
     {
-        if (GetBattlePayMgr()->AlreadyOwnProduct(itr.ItemID))
+        if (GetBattlePayMgr()->AlreadyOwnProduct(itr.ItemID, product.WebsiteType))
         {
             std::ostringstream data;
             data << sObjectMgr->GetTrinityString(Battlepay::String::YouAlreadyOwnThat, GetSessionDbLocaleIndex());
@@ -1083,7 +1095,7 @@ void WorldSession::SendDisplayPromo(int32 promotionID /*= 0*/)
                     product.Items.size() > 1 ? 0 : item.ItemID;
                 productItem.Quantity = item.Quantity;
                 productItem.HasPet =
-                    GetBattlePayMgr()->AlreadyOwnProduct(item.ItemID);
+                    GetBattlePayMgr()->AlreadyOwnProduct(item.ItemID, product.WebsiteType);
                 productItem.PetResult = item.PetResult;
 
                 auto itemDisplay = GetBattlePayMgr()->WriteDisplayInfo(

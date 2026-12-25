@@ -19,6 +19,7 @@
 #include "BattlePayData.h"
 #include "DatabaseEnv.h"
 #include "BattlePayMgr.h"
+#include "DB2Stores.h"
 #include "ObjectMgr.h"
 
 BattlePayDataStoreMgr::BattlePayDataStoreMgr() = default;
