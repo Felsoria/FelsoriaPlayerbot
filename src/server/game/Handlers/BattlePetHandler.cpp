@@ -603,11 +603,15 @@ enum PetReleasableFlags
 
 void WorldSession::HandleBattlePetDelete(WorldPackets::BattlePet::BattlePetGuidRead& packet)
 {
+    if (m_IsPetBattleJournalLocked || _player->_petBattleId)
+        return;
+
     auto battlePet = _player->GetBattlePet(packet.BattlePetGUID);
     if (!battlePet)
         return;
 
-    bool isReleasable = sDB2Manager.HasBattlePetSpeciesFlag(
+    // The legacy RELEASABLE flag denotes a species whose last pet is protected.
+    bool isReleasable = !sDB2Manager.HasBattlePetSpeciesFlag(
         battlePet->Species, BATTLEPET_SPECIES_FLAG_RELEASABLE);
 
     uint8 petCount = _player->GetBattlePetCountForSpecies(battlePet->Species);
@@ -622,9 +626,14 @@ void WorldSession::HandleBattlePetDelete(WorldPackets::BattlePet::BattlePetGuidR
     if (releasableFlag != PETRELEASABLE_FLAG_RELEASABLE)
         return;
 
+    if (Creature* summonedPet = _player->GetSummonedBattlePet())
+        if (summonedPet->GetGuidValue(UNIT_FIELD_BATTLE_PET_COMPANION_GUID) == packet.BattlePetGUID)
+            _player->UnsummonCurrentBattlePetIfAny(false);
+
     SendBattlePetDeleted(packet.BattlePetGUID);
     battlePet->Remove(nullptr);
     _player->_battlePets.erase(packet.BattlePetGUID);
+    _player->UpdateBattlePetCombatTeam();
 }
 
 
