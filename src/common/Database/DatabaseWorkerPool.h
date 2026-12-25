@@ -28,6 +28,7 @@
 #include "QueryHolder.h"
 #include "AdhocStatement.h"
 #include <mysqld_error.h>
+#include <memory>
 #include "DatabaseEnvFwd.h"
 #include "QueryCallback.h"
 
@@ -179,11 +180,12 @@ public:
     }
 
     //! Directly executes a one-way SQL operation in prepared statement format, that will block the calling thread until finished.
-    //! Statement must be prepared with the CONNECTION_SYNCH flag.
+    //! Statement must be prepared with the CONNECTION_SYNCH flag; ownership transfers to this call.
     void DirectExecute(PreparedStatement* stmt)
     {
+        std::unique_ptr<PreparedStatement> statementOwner(stmt);
         T* t = GetFreeConnection();
-        t->Execute(stmt);
+        t->Execute(statementOwner.get());
         t->Unlock();
     }
 
@@ -392,7 +394,7 @@ public:
     */
 
     //! Automanaged (internally) pointer to a prepared statement object for usage in upper level code.
-    //! Pointer is deleted in this->Query(PreparedStatement*) or PreparedStatementTask::~PreparedStatementTask.
+    //! Pointer is deleted in Query/DirectExecute(PreparedStatement*) or PreparedStatementTask::~PreparedStatementTask.
     //! This object is not tied to the prepared statement on the MySQL context yet until execution.
     PreparedStatement* GetPreparedStatement(uint32 index)
     {
