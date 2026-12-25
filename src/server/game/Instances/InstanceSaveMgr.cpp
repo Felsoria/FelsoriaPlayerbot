@@ -25,6 +25,7 @@
 #include "MapManager.h"
 #include "MapInstanced.h"
 #include "InstanceSaveMgr.h"
+#include <mutex>
 #include <utility>
 #include "Timer.h"
 #include "GridNotifiersImpl.h"
@@ -338,7 +339,7 @@ void InstanceSaveManager::LoadInstances()
 
 void InstanceSaveManager::ScheduleReset(bool add, time_t time, InstResetEvent event)
 {
-    _resetTimeLock.lock();
+    std::lock_guard<decltype(_resetTimeLock)> lock(_resetTimeLock);
     if (!add)
     {
         // find the event in the queue and remove it
@@ -371,7 +372,6 @@ void InstanceSaveManager::ScheduleReset(bool add, time_t time, InstResetEvent ev
     }
     else
         m_resetTimeQueue.insert(std::make_pair(time, event));
-    _resetTimeLock.unlock();
 }
 
 void InstanceSaveManager::ForceGlobalReset(uint32 mapId, Difficulty difficulty)
