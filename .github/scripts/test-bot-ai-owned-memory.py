@@ -92,6 +92,17 @@ Base* base = p; delete base;
 assert(Tracked::alive == 0);
 }}
 std::cout << "PASS {cls}: 10000 empty/active destruction cycles\\n";''')
+    movement = (ai / 'BotMovementAI.h').read_text(encoding='latin-1')
+    destructor = body(movement, '~BotMovementAI' + r'\(\)')
+    code.append(f"struct BotMovementAI : Base {{ BotAIHorrorState* pHorrorState=nullptr; ~BotMovementAI() override {destructor} }};")
+    code.append('''for (int i=0; i<10000; ++i) {
+{ Base* empty = new BotMovementAI; delete empty; }
+auto* p = new BotMovementAI;
+p->pHorrorState = new BotAIHorrorState;
+Base* base = p; delete base;
+assert(Tracked::alive == 0);
+}
+std::cout << "PASS BotMovementAI: 10000 empty/active fear-state destruction cycles\\n";''')
     for cls, clear, pointer in helpers:
         code.append(f'''for (int i=0; i<10000; ++i) {{
 {{ {cls} empty; }}
