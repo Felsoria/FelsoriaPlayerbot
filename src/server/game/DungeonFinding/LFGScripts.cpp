@@ -96,6 +96,17 @@ void LFGPlayerScript::OnMapChanged(Player* player)
             if (Player* member = itr->getSource())
                 player->GetSession()->SendNameQueryOpcode(member->GetGUID());
 
+        // Repeat the queue removal after the loading screen
+        sLFGMgr->SendLfgUpdatePlayer(player->GetGUID(), LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE, sLFGMgr->GetSelectedDungeons(player->GetGUID(), queueId)));
+
+        // And again once the client has finished loading; the later one is a fallback for slow loads
+        for (uint32 delay : { 1500, 5000 })
+            player->AddDelayedEvent(delay, [player, queueId]() -> void
+            {
+                if (player && player->IsInWorld())
+                    sLFGMgr->SendLfgUpdatePlayer(player->GetGUID(), LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE, sLFGMgr->GetSelectedDungeons(player->GetGUID(), queueId)));
+            });
+
         if (sLFGMgr->selectedRandomLfgDungeon(player->GetGUID(), queueId))
             player->CastSpell(player, LFG_SPELL_LUCK_OF_THE_DRAW, true);
 

@@ -101,7 +101,8 @@ m_HasReset(false)
 
 BotFieldAI::~BotFieldAI()
 {
-
+	delete pHorrorState;
+	delete m_Movement;
 }
 
 void BotFieldAI::UpdateAI(uint32 diff)
