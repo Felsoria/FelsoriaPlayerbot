@@ -4,6 +4,7 @@
 #include "FelsoriaDynamicPartyPolicy.h"
 
 #include "PlayerBotMgr.h"
+#include "FelsoriaDeferredBotAI.h"
 #include "CommandBG/FelsoriaGilneasEntryPolicy.h"
 #include "CommandBG/FelsoriaGilneasEntryTrace.h"
 #include "PlayerBotSetting.h"
@@ -416,7 +417,6 @@ bool PlayerBotMgr::IsDynamicRaceAllowedAt(uint32 map, uint32 zone, uint32 area, 
 //#include <boost/format.hpp>
 
 PlayerBotCharBaseInfo PlayerBotBaseInfo::empty;
-std::map<uint32, std::list<UnitAI*> > PlayerBotMgr::m_DelayDestroyAIs;
 std::mutex PlayerBotMgr::g_uniqueLock;
 
 std::string PlayerBotCharBaseInfo::GetNameANDClassesText()
@@ -549,7 +549,7 @@ void PlayerBotMgr::SwitchPlayerBotAI(Player* player, PlayerBotAIType aiType, boo
                     player->IsAIEnabled = true;
                     return;
                 }
-                PlayerBotMgr::m_DelayDestroyAIs[getMSTime()].push_back(pAI);
+                Felsoria::RetireBotAI(player->m_Events, pAI);
                 player->SetAI(NULL);
             }
             pAI = BotFieldAI::CreateBotFieldAIByPlayerClass(player);
@@ -568,7 +568,7 @@ void PlayerBotMgr::SwitchPlayerBotAI(Player* player, PlayerBotAIType aiType, boo
                     player->IsAIEnabled = true;
                     return;
                 }
-                PlayerBotMgr::m_DelayDestroyAIs[getMSTime()].push_back(pAI);
+                Felsoria::RetireBotAI(player->m_Events, pAI);
                 player->SetAI(NULL);
             }
             pAI = BotGroupAI::CreateBotGroupAIByPlayerClass(player);
@@ -587,7 +587,7 @@ void PlayerBotMgr::SwitchPlayerBotAI(Player* player, PlayerBotAIType aiType, boo
                     player->IsAIEnabled = true;
                     return;
                 }
-                PlayerBotMgr::m_DelayDestroyAIs[getMSTime()].push_back(pAI);
+                Felsoria::RetireBotAI(player->m_Events, pAI);
                 player->SetAI(NULL);
             }
             pAI = BotDuelAI::CreateBotDuelAIByPlayerClass(player);
@@ -608,7 +608,7 @@ void PlayerBotMgr::SwitchPlayerBotAI(Player* player, PlayerBotAIType aiType, boo
                     player->IsAIEnabled = true;
                     return;
                 }
-                PlayerBotMgr::m_DelayDestroyAIs[getMSTime()].push_back(pAI);
+                Felsoria::RetireBotAI(player->m_Events, pAI);
                 player->SetAI(NULL);
             }
             pAI = BotArenaAI::CreateBotArenaAIByPlayerClass(player);
@@ -628,7 +628,7 @@ void PlayerBotMgr::SwitchPlayerBotAI(Player* player, PlayerBotAIType aiType, boo
                     player->IsAIEnabled = true;
                     return;
                 }
-                PlayerBotMgr::m_DelayDestroyAIs[getMSTime()].push_back(pAI);
+                Felsoria::RetireBotAI(player->m_Events, pAI);
                 player->SetAI(NULL);
             }
             player->SetAI(BotBGAI::CreateBotBGAIByPlayerClass(player));
@@ -642,7 +642,7 @@ void PlayerBotMgr::SwitchPlayerBotAI(Player* player, PlayerBotAIType aiType, boo
                 //	player->IsAIEnabled = true;
                 //	return;
                 //}
-                PlayerBotMgr::m_DelayDestroyAIs[getMSTime()].push_back(pAI);
+                Felsoria::RetireBotAI(player->m_Events, pAI);
                 player->SetAI(NULL);
             }
             break;
@@ -6964,32 +6964,4 @@ void PlayerBotMgr::Update()
     else
         ++m_LFGSearchTick;
 #endif
-
-    std::list<std::map<uint32, std::list<UnitAI*> >::iterator > delITer;
-    uint32 currentTick = getMSTime();
-    for (std::map<uint32, std::list<UnitAI*> >::iterator itDelayAi = m_DelayDestroyAIs.begin();
-        itDelayAi != m_DelayDestroyAIs.end();
-        itDelayAi++)
-    {
-        uint32 delayTick = itDelayAi->first;
-        if (delayTick + 5000 >= currentTick)
-        {
-            for (std::list<UnitAI*>::iterator itAI = itDelayAi->second.begin();
-                itAI != itDelayAi->second.end();
-                itAI++)
-            {
-                UnitAI* pAI = (*itAI);
-                if (pAI)
-                    delete pAI;
-            }
-            itDelayAi->second.clear();
-            delITer.push_back(itDelayAi);
-        }
-    }
-    for (std::list<std::map<uint32, std::list<UnitAI*> >::iterator >::iterator itDel = delITer.begin();
-        itDel != delITer.end();
-        itDel++)
-    {
-        m_DelayDestroyAIs.erase(*itDel);
-    }
 }

@@ -643,7 +643,6 @@ private:
     std::map<uint32, DynamicPerfContext> m_dynamicPerfContexts;
 
 public:
-	static std::map<uint32, std::list<UnitAI*> > m_DelayDestroyAIs;
 	static std::mutex g_uniqueLock;
 };
 
