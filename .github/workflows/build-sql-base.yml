@@ -33,6 +33,7 @@ jobs:
           g++ -std=c++14 -Wall -Wextra -Werror -I dep/CascLib/src .github/scripts/test-db2-extraction.cpp -o "$RUNNER_TEMP/felsoria-db2-test"
           "$RUNNER_TEMP/felsoria-db2-test" "$RUNNER_TEMP/felsoria-db2-fixtures"
           python3 .github/scripts/test-build-sql-base.py
+          python3 .github/scripts/test-bot-ai-owned-memory.py --sanitizers
           python3 .github/scripts/test-publish-sql-release.py
 
       - name: Download the pinned baseline from the single release

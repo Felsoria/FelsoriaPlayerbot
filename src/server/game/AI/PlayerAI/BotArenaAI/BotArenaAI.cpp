@@ -38,7 +38,8 @@ m_HasReset(false)
 
 BotArenaAI::~BotArenaAI()
 {
-
+	delete pHorrorState;
+	delete m_Movement;
 }
 
 void BotArenaAI::UpdateAI(uint32 diff)
