@@ -299,7 +299,7 @@ public:
 	bool IsPlayerBot(WorldSession *pSession);
 	bool IsBotAccuntName(std::string name);
 	bool IsIDLEPlayerBot(Player* player);
-	void DestroyBotMail(uint32 guid);
+	void DestroyBotMail(uint64 guid);
 	void LoadPlayerBotBaseInfo();
 	void AddNewAccountBotBaseInfo(std::string name);
 	std::set<uint32> GetArenaTeamPlayerBotIDCountByTeam(TeamId team, int32 count, ArenaTeamTypes type);

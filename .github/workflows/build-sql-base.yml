@@ -62,6 +62,9 @@ jobs:
       - name: Verify permanent character item cleanup
         run: python3 .github/scripts/test-character-item-delete.py --container "$DB_CONTAINER"
 
+      - name: Verify transactional bot mail cleanup
+        run: python3 .github/scripts/test-bot-mail-cleanup.py --container "$DB_CONTAINER"
+
       - name: Upload the generated SQL package
         uses: actions/upload-artifact@v7.0.2
         with:
