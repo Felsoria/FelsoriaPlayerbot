@@ -179,22 +179,37 @@ void BattlePayDataStoreMgr::LoadProduct()
         auto fields = result->Fetch();
 
         auto productID = fields[1].GetUInt32();
-        if (_products.find(productID) == _products.end())
+        auto productItr = _products.find(productID);
+
+        if (productItr == _products.end())
             continue;
 
         Battlepay::ProductItem productItem;
         productItem.DisplayInfoID = fields[4].GetUInt32();
-        if (productItem.DisplayInfoID != 0 && _displayInfos.find(productItem.DisplayInfoID) == _displayInfos.end())
+
+        if (productItem.DisplayInfoID != 0 &&
+            _displayInfos.find(productItem.DisplayInfoID) == _displayInfos.end())
             continue;
 
         productItem.ItemID = fields[2].GetUInt32();
-        if (!sItemStore[productItem.ItemID])
-            continue;
+
+        if (productItr->second.WebsiteType == Battlepay::BattlePet)
+        {
+            if (!sDB2Manager.GetSpeciesByCreatureID(productItem.ItemID))
+                continue;
+        }
+        else
+        {
+            if (!sItemStore[productItem.ItemID])
+                continue;
+        }
 
         productItem.ID = fields[0].GetUInt32();
         productItem.Quantity = fields[3].GetUInt32();
         productItem.PetResult = fields[5].GetUInt8();
-        _products[productID].Items.push_back(productItem);
+
+        productItr->second.Items.push_back(productItem);
+
     } while (result->NextRow());
 
     TC_LOG_INFO(LOG_FILTER_SERVER_LOADING, ">> Loaded %lu Battlepay products in %u ms", uint64(_products.size()), GetMSTimeDiffToNow(oldMsTime));
