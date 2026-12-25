@@ -14,6 +14,7 @@ public:
 	}
 	~BotMovementAI()
 	{
+		delete pHorrorState;
 	}
 
 	void DamageDealt(Unit* victim, uint32& damage, DamageEffectType damageType) override;
