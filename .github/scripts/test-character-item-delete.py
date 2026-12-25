@@ -122,7 +122,9 @@ def main():
         output = '\n'.join(lines)
         print('LOCAL MODEL ONLY: MySQL-specific syntax is adapted to SQLite; native CI is separate.')
     else:
-        result = subprocess.run(command, input='\n'.join(script), text=True, capture_output=True, check=True)
+        result = subprocess.run(command, input='\n'.join(script), text=True, capture_output=True)
+        if result.returncode:
+            raise RuntimeError('Native MySQL fixture failed:\n' + result.stderr)
         output = result.stdout
     snapshots = {(stage, name, table): [] for stage in ['before', 'after']
                  for name, *_ in cases for table in TABLES}
