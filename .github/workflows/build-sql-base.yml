@@ -38,6 +38,8 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "$RUNNER_TEMP/felsoria-ai-retirement-test"
           python3 .github/scripts/test-bot-ai-owned-memory.py --sanitizers
           python3 .github/scripts/test-bot-provision-limit.py
+          g++ -std=c++14 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -I src/server/bnetserver/REST .github/scripts/test-login-rest-workers.cpp -o "$RUNNER_TEMP/felsoria-rest-workers-test"
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "$RUNNER_TEMP/felsoria-rest-workers-test"
           python3 .github/scripts/test-publish-sql-release.py
 
       - name: Download the pinned baseline from the single release
