@@ -556,6 +556,7 @@ private:
     uint64 m_dynamicNextOperation = 0;
     uint32 m_dynamicCommitCursor = 0, m_dynamicCreateCursor = 0;
     uint32 m_dynamicProvisionAccount = 0, m_dynamicProvisionAt = 0;
+    uint32 m_dynamicProvisionBlockedAt = 0;
     bool m_dynamicProvisionCreated = false;
     std::string m_dynamicProvisionName, m_dynamicProvisionPassword;
     uint32 m_dynamicReused = 0, m_dynamicLastPipelineStatus = 0;

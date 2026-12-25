@@ -3042,6 +3042,9 @@ LegionForge.DynamicBots.Enable = 1
 LegionForge.DynamicBots.WorldLimit = 50
 LegionForge.DynamicBots.InstanceLimit = 100
 LegionForge.DynamicBots.PartyReserve = 10
+# Pause NEW account provisioning at this many quarantined accounts (minimum 1).
+# Existing account registration and recovery continue. No accounts are removed.
+LegionForge.DynamicBots.ProvisionQuarantineLimit = 32
 LegionForge.DynamicBots.WorldCacheLimit = 50
 LegionForge.DynamicBots.SpawnBatch = 8
 LegionForge.DynamicBots.SpawnSearchBudgetMs = 4

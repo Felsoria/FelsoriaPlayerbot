@@ -2364,6 +2364,23 @@ void PlayerBotMgr::CreateDynamicAccount()
         int(m_dynamicWorldCapacity) + sConfigMgr->GetIntDefault("LegionForge.DynamicBots.WorldLimit", 50) +
         sConfigMgr->GetIntDefault("LegionForge.DynamicBots.InstanceLimit", 100) +
         std::max(10, sConfigMgr->GetIntDefault("LegionForge.DynamicBots.PartyReserve", 10))))) return;
+    // Caller holds m_dynamicLock. Quarantine must not trigger unlimited replacements.
+    uint32 const quarantined = uint32(std::count_if(m_dynamicLeases.begin(), m_dynamicLeases.end(),
+        [](std::pair<uint32 const, DynamicLease> const& entry) { return entry.second.quarantined; }));
+    uint32 const quarantineLimit = uint32(std::max(1,
+        sConfigMgr->GetIntDefault("LegionForge.DynamicBots.ProvisionQuarantineLimit", 32)));
+    // Finish an already-created account's ledger registration without creating another.
+    if (!m_dynamicProvisionCreated && quarantined >= quarantineLimit)
+    {
+        if (!m_dynamicProvisionBlockedAt || uint32(now - m_dynamicProvisionBlockedAt) >= 60000)
+        {
+            TC_LOG_ERROR(LOG_FILTER_PLAYER,
+                "DYNAMIC_PROVISION_PAUSED quarantined=%u limit=%u existing_recovery_enabled=1",
+                quarantined, quarantineLimit);
+            m_dynamicProvisionBlockedAt = now;
+        }
+        return;
+    }
     if (!CharacterDatabase.Query("SHOW TABLES LIKE 'lf_dynamic_bot_owned'")) return;
     m_dynamicProvisionAt = now;
     if (m_dynamicProvisionName.empty())
