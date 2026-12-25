@@ -168,7 +168,12 @@ void LoginRESTService::Run(std::unique_ptr<soap> server)
         if (!soap_valid_socket(soap_accept(&soapServer)))
             continue;   // ran into an accept timeout
 
-        std::shared_ptr<soap> soapClient = std::make_shared<soap>(soapServer);
+        std::shared_ptr<soap> soapClient(new soap(soapServer), [](soap* client)
+        {
+            soap_destroy(client);
+            soap_end(client);
+            delete client;
+        });
         boost::asio::ip::address_v4 address(soapClient->ip);
         if (soap_ssl_accept(soapClient.get()) != SOAP_OK)
         {
