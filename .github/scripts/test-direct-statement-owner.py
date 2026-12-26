@@ -27,10 +27,14 @@ def program(root):
     source = (root / 'src/common/Database/DatabaseWorkerPool.h').read_text(encoding='latin-1')
     prepared = function(source, 'void DirectExecute(PreparedStatement* stmt)')
     raw = function(source, 'void DirectExecute(const char* sql)')
+    release = (function(source, 'void ReleaseConnection(MySQLConnection* connection)')
+               if 'void ReleaseConnection(MySQLConnection* connection)' in source else '')
     return r'''
 #include <cassert>
 #include <iostream>
 #include <memory>
+#include <mutex>
+#include <condition_variable>
 #include <stdexcept>
 #include <vector>
 
@@ -58,8 +62,11 @@ struct Connection {
     bool Execute(char const* sql) { assert(locked && sql); ++rawExecuted; return succeeds; }
     void Unlock() { assert(locked); locked = false; ++unlocks; }
 };
+using MySQLConnection = Connection;
 
 template<class T> struct Pool {
+    std::mutex _syncConnectionMutex;
+    std::condition_variable _syncConnectionAvailable;
     T connection;
     bool failAcquire = false;
     T* GetFreeConnection() {
@@ -68,7 +75,7 @@ template<class T> struct Pool {
         connection.locked = true;
         return &connection;
     }
-''' + prepared + '\n' + raw + r'''
+''' + prepared + '\n' + raw + '\n' + release + r'''
 };
 
 int main() {
@@ -113,7 +120,7 @@ def main():
         source = Path(tmp) / 'ownership.cpp'
         executable = Path(tmp) / 'ownership'
         source.write_text(program(args.source_root))
-        command = ['g++', '-std=c++14', '-Wall', '-Wextra', '-Werror', '-O1', '-g']
+        command = ['g++', '-std=c++14', '-Wall', '-Wextra', '-Werror', '-O1', '-g', '-pthread']
         if args.sanitizers:
             command += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer']
         subprocess.run(command + [str(source), '-o', str(executable)], check=True)
