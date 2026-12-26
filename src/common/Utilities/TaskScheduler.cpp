@@ -80,8 +80,9 @@ void TaskScheduler::Dispatch(success_t const& callback)
 
     while (!_asyncHolder.empty())
     {
-        _asyncHolder.front()();
+        auto task = std::move(_asyncHolder.front());
         _asyncHolder.pop();
+        task();
         if (!_predicate())
             return;
     }
