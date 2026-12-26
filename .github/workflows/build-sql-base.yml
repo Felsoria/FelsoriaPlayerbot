@@ -35,6 +35,7 @@ jobs:
           python3 .github/scripts/test-build-sql-base.py
           python3 .github/scripts/test-player-ai-destruction.py --sanitizers
           python3 .github/scripts/test-db-worker-cleanup.py --sanitizers
+          python3 .github/scripts/test-db-completion-barrier.py --sanitizers
           python3 .github/scripts/test-instance-reset-lock.py --sanitizers
           python3 .github/scripts/test-direct-statement-owner.py --sanitizers
           python3 .github/scripts/test-query-holder-ownership.py --sanitizers

@@ -328,6 +328,9 @@ def main():
         tmp = Path(tmp)
         for name in ('QueryHolder.cpp', 'QueryHolder.h', 'DatabaseEnvFwd.h', 'SQLOperation.h'):
             shutil.copyfile(directory / name, tmp / name)
+        completion = directory / 'DatabaseTaskCompletion.h'
+        if completion.exists():
+            shutil.copyfile(completion, tmp / completion.name)
         (tmp / 'mysql.h').write_text('#pragma once\nstruct MYSQL_BIND { unsigned char* is_null; };\n')
         for name, content in {'QueryResult.h': RESULT, 'PreparedStatement.h': STATEMENT,
                               'MySQLConnection.h': CONNECTION, 'Log.h': '#pragma once\n#define TC_LOG_ERROR(...) ((void)0)\n',
