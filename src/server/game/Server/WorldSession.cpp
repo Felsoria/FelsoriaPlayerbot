@@ -69,6 +69,7 @@
 #include "WorldSocket.h"
 #include "PlayerBotMgr.h"
 #include "PlayerBotSession.h"
+#include "LoginQueryHolder.h"
 
 #define MAX_PROCESSED_PACKETS_IN_SAME_WORLDSESSION_UPDATE 100
 
@@ -1316,10 +1317,15 @@ void WorldSession::ProcessQueryCallbacks()
 
     if (_realmAccountLoginCallback.valid() && _realmAccountLoginCallback.wait_for(std::chrono::seconds(0)) == std::future_status::ready &&
         _accountLoginCallback.valid() && _accountLoginCallback.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
-        InitializeSessionCallback(_realmAccountLoginCallback.get(), _accountLoginCallback.get());
+    {
+        auto realmHolder = _realmAccountLoginCallback.get();
+        auto accountHolder = _accountLoginCallback.get();
+        // InitializeSessionCallback borrows both holders for this call only.
+        InitializeSessionCallback(realmHolder.get(), accountHolder.get());
+    }
 
     if (_charLoginCallback.valid() && _charLoginCallback.wait_for(Seconds(0)) == std::future_status::ready)
-        HandlePlayerLogin(reinterpret_cast<LoginQueryHolder*>(_charLoginCallback.get()));
+        HandlePlayerLogin(static_cast<LoginQueryHolder*>(_charLoginCallback.get().release()));
 }
 
 bool WorldSession::InitializeWarden(BigNumber* k, std::string const& os)
@@ -1497,8 +1503,6 @@ void WorldSession::InitializeSessionCallback(SQLQueryHolder* realmHolder, SQLQue
             _warden->ConnectToMaievModule();
     }
 
-    delete realmHolder;
-    delete holder;
 }
 
 void WorldSession::SetPersonalXPRate(float rate)
