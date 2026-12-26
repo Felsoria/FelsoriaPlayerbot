@@ -151,11 +151,11 @@ class InstanceSaveManager
         {
             Difficulty difficulty:8;
             uint16 mapid;
-            uint16 instanceId;
+            uint32 instanceId;
             uint8 type;
 
             InstResetEvent();
-            InstResetEvent(uint8 t, uint32 _mapid, Difficulty d, uint16 _instanceid);
+            InstResetEvent(uint8 t, uint32 _mapid, Difficulty d, uint32 _instanceid);
             bool operator ==(const InstResetEvent& e) const;
         };
         typedef std::multimap<time_t /*resetTime*/, InstResetEvent> ResetTimeQueue;

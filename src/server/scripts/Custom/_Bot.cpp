@@ -4,6 +4,7 @@
 #include "Config.h"
 #include "..\..\src\server\game\Globals\ObjectAccessor.h"
 #include "LoginQueryHolder.h"
+#include <memory>
 #include "DatabaseEnv.h"
 #include "..\..\src\server\game\Server\WorldSession.h"
 #include "ScriptMgr.h"
@@ -135,7 +136,7 @@ void MyBot::PlBotupdate()
 	//BOTä¸Šçşż
 
 	if (_charBotLoginCallback.valid() && _charBotLoginCallback.wait_for(Seconds(0)) == std::future_status::ready)
-		HandlePlayerBotLogin(reinterpret_cast<LoginQueryHolder*>(_charBotLoginCallback.get()));
+		HandlePlayerBotLogin(static_cast<LoginQueryHolder*>(_charBotLoginCallback.get().release()));
 
 	/*std::set<ObjectGuid> guids;
 	for (PlayerBotMap::const_iterator itr = m_playerBots.begin(); itr != m_playerBots.end(); ++itr)
@@ -198,14 +199,13 @@ void MyBot::AddPlayerBot(uint32 accid, uint32 playerGuid)
 
 void MyBot::HandlePlayerBotLogin(LoginQueryHolder* holder)
 {
+	std::unique_ptr<LoginQueryHolder> holderOwner(holder);
 	if (!holder)
 		return;
 
 	LoginQueryHolder *lqh = (LoginQueryHolder *)holder;
 	if (!lqh)
 	{
-		if (holder)
-			delete holder;
 		return;
 	}
 	char text[1];
@@ -215,8 +215,6 @@ void MyBot::HandlePlayerBotLogin(LoginQueryHolder* holder)
 	WorldSession *botSession = new WorldSession(lqh->GetAccountId(), text, nullptr, SEC_PLAYER, 6, 0, so, LOCALE_zhCN, 0, false, AT_AUTH_FLAG_NONE, 0);
 	if (!botSession)
 	{
-		if (holder)
-			delete holder;
 		if (botSession)
 			delete botSession;
 		return;
@@ -227,22 +225,18 @@ void MyBot::HandlePlayerBotLogin(LoginQueryHolder* holder)
 	ObjectGuid guid = lqh->GetGuid();
 	if (!guid)
 	{
-		if (holder)
-			delete holder;
 		if (botSession)
 			delete botSession;
 		return;
 	}
 
-	botSession->HandleBotPlayerLogin(lqh);
+	botSession->HandleBotPlayerLogin(holderOwner.release());
 	Player *botPlayer = botSession->GetPlayer();
 
 	TC_LOG_INFO(LOG_FILTER_SERVER_LOADING, "player bot 1111111111 Login...");
 
 	if (!botPlayer)
 	{
-		if (holder)
-			delete holder;
 		if (botSession)
 			delete botSession;
 		return;

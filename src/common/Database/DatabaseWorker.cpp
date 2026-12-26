@@ -21,6 +21,7 @@
 #include "MySQLConnection.h"
 #include "MySQLThreading.h"
 #include "ProducerConsumerQueue.h"
+#include <memory>
 
 #include <cds/init.h>
 #include <cds/gc/hp.h>
@@ -54,14 +55,14 @@ void DatabaseWorker::WorkerThread()
         SQLOperation* operation = nullptr;
 
         _queue->WaitAndPop(operation);
+        std::unique_ptr<SQLOperation> operationOwner(operation);
 
         if (_cancelationToken || !operation)
-            return;
+            break;
 
         operation->SetConnection(_connection);
         operation->call();
 
-        delete operation;
     }
     cds::threading::Manager::detachThread();
 }

@@ -16,6 +16,8 @@
  */
 
 #include "LoginRESTService.h"
+#include "LoginRESTWorkers.h"
+#include <exception>
 #include "Configuration/Config.h"
 #include "DatabaseEnv.h"
 #include "JSON/ProtobufJSON.h"
@@ -160,12 +162,18 @@ void LoginRESTService::Run(std::unique_ptr<soap> server)
     soapServer.ctx = Battlenet::SslContext::instance().native_handle();
     soapServer.ssl_flags = SOAP_SSL_RSA;
 
+    LoginRESTWorkers workers(32);
     while (!_stopped)
     {
         if (!soap_valid_socket(soap_accept(&soapServer)))
             continue;   // ran into an accept timeout
 
-        std::shared_ptr<soap> soapClient = std::make_shared<soap>(soapServer);
+        std::shared_ptr<soap> soapClient(new soap(soapServer), [](soap* client)
+        {
+            soap_destroy(client);
+            soap_end(client);
+            delete client;
+        });
         boost::asio::ip::address_v4 address(soapClient->ip);
         if (soap_ssl_accept(soapClient.get()) != SOAP_OK)
         {
@@ -175,11 +183,32 @@ void LoginRESTService::Run(std::unique_ptr<soap> server)
 
         TC_LOG_DEBUG(LOG_FILTER_BATTLENET, "REST Accepted connection from IP=%s", address.to_string().c_str());
 
-        std::thread([soapClient]
+        try
         {
-            soap_serve(soapClient.get());
-        }).detach();
+            workers.Dispatch([soapClient]
+            {
+                try
+                {
+                    soap_serve(soapClient.get());
+                }
+                catch (std::exception const& error)
+                {
+                    TC_LOG_ERROR(LOG_FILTER_BATTLENET, "REST Request handler failed: %s", error.what());
+                }
+                catch (...)
+                {
+                    TC_LOG_ERROR(LOG_FILTER_BATTLENET, "REST Request handler failed with an unknown exception");
+                }
+            });
+        }
+        catch (std::exception const& error)
+        {
+            TC_LOG_ERROR(LOG_FILTER_BATTLENET, "REST Could not start request handler: %s", error.what());
+        }
     }
+
+    // Stop() joins this thread before Main closes the database pool.
+    workers.Drain();
 
     // and release the context handle here - soap does not own it so it should not free it on exit
     soapServer.ctx = nullptr;

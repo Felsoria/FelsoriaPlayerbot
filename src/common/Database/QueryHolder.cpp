@@ -19,6 +19,7 @@
 #include "QueryHolder.h"
 #include "PreparedStatement.h"
 #include "Log.h"
+#include <utility>
 
 bool SQLQueryHolder::SetQuery(size_t index, const char *sql)
 {
@@ -62,15 +63,16 @@ bool SQLQueryHolder::SetPreparedQuery(size_t index, PreparedStatement* stmt)
 
 QueryResult SQLQueryHolder::GetResult(size_t index)
 {
-    // Don't call to this function if the index is of an ad-hoc statement
+    // Transfer this slot's result exactly once; the holder keeps unread results.
     if (index < m_queries.size())
     {
-        ResultSet* result = m_queries[index].second.qresult;
+        std::unique_ptr<ResultSet> result(m_queries[index].second.qresult);
+        m_queries[index].second.qresult = nullptr;
         if (!result || !result->GetRowCount())
             return QueryResult(NULL);
 
         result->NextRow();
-        return QueryResult(result);
+        return QueryResult(std::move(result));
     }
     else
         return QueryResult(NULL);
@@ -78,14 +80,15 @@ QueryResult SQLQueryHolder::GetResult(size_t index)
 
 PreparedQueryResult SQLQueryHolder::GetPreparedResult(size_t index)
 {
-    // Don't call to this function if the index is of a prepared statement
+    // Transfer this slot's result exactly once; the holder keeps unread results.
     if (index < m_queries.size())
     {
-        PreparedResultSet* result = m_queries[index].second.presult;
+        std::unique_ptr<PreparedResultSet> result(m_queries[index].second.presult);
+        m_queries[index].second.presult = nullptr;
         if (!result || !result->GetRowCount())
             return PreparedQueryResult(NULL);
 
-        return PreparedQueryResult(result);
+        return PreparedQueryResult(std::move(result));
     }
     else
         return PreparedQueryResult(NULL);
@@ -101,6 +104,8 @@ void SQLQueryHolder::SetResult(size_t index, ResultSet* result)
     /// store the result in the holder
     if (index < m_queries.size())
         m_queries[index].second.qresult = result;
+    else
+        delete result;
 }
 
 void SQLQueryHolder::SetPreparedResult(size_t index, PreparedResultSet* result)
@@ -113,22 +118,25 @@ void SQLQueryHolder::SetPreparedResult(size_t index, PreparedResultSet* result)
     /// store the result in the holder
     if (index < m_queries.size())
         m_queries[index].second.presult = result;
+    else
+        delete result;
 }
 
 SQLQueryHolder::~SQLQueryHolder()
 {
     for (size_t i = 0; i < m_queries.size(); i++)
     {
-        /// if the result was never used, free the resources
-        /// results used already (getresult called) are expected to be deleted
+        // Taken results have null slots; release only results still owned here.
         if (SQLElementData* data = &m_queries[i].first)
         {
             switch (data->type)
             {
             case SQL_ELEMENT_RAW:
+                delete m_queries[i].second.qresult;
                 free((void*)(const_cast<char*>(data->element.query)));
                 break;
             case SQL_ELEMENT_PREPARED:
+                delete m_queries[i].second.presult;
                 delete data->element.stmt;
                 break;
             }
@@ -142,20 +150,14 @@ void SQLQueryHolder::SetSize(size_t size)
     m_queries.resize(size);
 }
 
-SQLQueryHolderTask::SQLQueryHolderTask(SQLQueryHolder* holder) : m_holder(holder), m_executed(false)
+SQLQueryHolderTask::SQLQueryHolderTask(SQLQueryHolder* holder) : m_holder(holder)
 {
 }
 
-SQLQueryHolderTask::~SQLQueryHolderTask()
-{
-    if (!m_executed)
-        delete m_holder;
-}
+SQLQueryHolderTask::~SQLQueryHolderTask() = default;
 
 bool SQLQueryHolderTask::Execute()
 {
-    m_executed = true;
-
     if (!m_holder)
         return false;
 
@@ -187,7 +189,7 @@ bool SQLQueryHolderTask::Execute()
         }
     }
 
-    m_result.set_value(m_holder);
+    m_result.set_value(std::move(m_holder));
     return true;
 }
 

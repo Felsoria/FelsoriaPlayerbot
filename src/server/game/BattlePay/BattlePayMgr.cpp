@@ -120,25 +120,50 @@ std::string Product::Serialize() const
     res += ", CustomData: " + sScriptMgr->BattlePayGetCustomData(*this);
 
     uint32 idx = 0;
+
     for (auto const& itr : Items)
     {
         std::string iconName;
-        if (auto itemTemplate = sObjectMgr->GetItemTemplate(itr.ItemID))
-        {
-            if (auto fileDataId = sDB2Manager.GetItemDIconFileDataId(itr.ItemID))
-                iconName = std::to_string(fileDataId);
 
-            switch (WebsiteType)
-            {
+        switch (WebsiteType)
+        {
             case Item:
-                res += ", Item(ItemID: " + std::to_string(itr.ItemID) + ", Quality: " + std::to_string(itemTemplate->GetQuality()) + ", Icon: " + iconName + ")";
-                break;
-            case PackItems:
-                res += ", Pack(Icon: " + iconName + ", ItemsEntry: " + std::to_string(itr.ItemID) + ", Num: " + std::to_string(idx) + ")";
-                break;
-            default:
+            {
+                if (auto itemTemplate = sObjectMgr->GetItemTemplate(itr.ItemID))
+                {
+                    if (auto fileDataId = sDB2Manager.GetItemDIconFileDataId(itr.ItemID))
+                        iconName = std::to_string(fileDataId);
+
+                    res += ", Item(ItemID: " + std::to_string(itr.ItemID) +
+                        ", Quality: " + std::to_string(itemTemplate->GetQuality()) +
+                        ", Icon: " + iconName + ")";
+                }
                 break;
             }
+
+            case PackItems:
+            {
+                if (auto itemTemplate = sObjectMgr->GetItemTemplate(itr.ItemID))
+                {
+                    if (auto fileDataId = sDB2Manager.GetItemDIconFileDataId(itr.ItemID))
+                        iconName = std::to_string(fileDataId);
+
+                    res += ", Pack(Icon: " + iconName +
+                        ", ItemsEntry: " + std::to_string(itr.ItemID) +
+                        ", Num: " + std::to_string(idx) + ")";
+                }
+                break;
+            }
+
+            case BattlePet:
+            {
+                res += ", BattlePet(CreatureID: " +
+                    std::to_string(itr.ItemID) + ")";
+                break;
+            }
+
+            default:
+                break;
         }
 
         idx++;
@@ -156,6 +181,7 @@ void BattlepayManager::ProcessDelivery(Purchase* purchase)
     switch (product.WebsiteType)
     {
     case Battlepay::Item:
+    case Battlepay::ItemMount:
         for (auto const& itr : product.Items)
             if (player)
                 player->AddItem(itr.ItemID, itr.Quantity);
@@ -291,19 +317,24 @@ void BattlepayManager::ProcessDelivery(Purchase* purchase)
 
 bool BattlepayManager::AlreadyOwnProduct(uint32 itemId) const
 {
-    //if (_existProducts.find(productId) != _existProducts.end())
-    //    return turue;
-
     auto const& player = _session->GetPlayer();
+
     if (player)
     {
         auto itemTemplate = sObjectMgr->GetItemTemplate(itemId);
+
         if (!itemTemplate)
-            return true;
+            return false;
 
         for (auto itr : itemTemplate->Effects)
-            if (itr->TriggerType == ITEM_SPELLTRIGGER_LEARN_SPELL_ID && player->HasSpell(itr->SpellID))
-                return true;
+        {
+            if (itr->TriggerType == ITEM_SPELLTRIGGER_LEARN_SPELL_ID)
+            {
+                if (player->HasSpell(itr->SpellID) ||
+                    player->GetCollectionMgr()->HasMount(itr->SpellID))
+                    return true;
+            }
+        }
 
         if (player->GetCollectionMgr()->HasToy(itemId))
             return true;
@@ -395,6 +426,14 @@ auto BattlepayManager::ProductFilter(Product product) -> bool
 
     for (auto& itr : product.Items)
     {
+
+        if (product.WebsiteType == Battlepay::BattlePet ||
+            product.WebsiteType == ItemMount)
+        {
+            // BattlePet ownership check will be handled separately.
+            continue;
+        }
+
         if (AlreadyOwnProduct(itr.ItemID))
             return false;
 
@@ -539,7 +578,16 @@ void BattlepayManager::SendProductList()
             //pItem.UnkInt1 = 0;
             //pItem.UnkInt2 = 0;
             //pItem.UnkByte = 0;
-            pItem.HasPet = AlreadyOwnProduct(item.ItemID);
+            if (product.WebsiteType == Battlepay::BattlePet)
+            {
+                auto species = sDB2Manager.GetSpeciesByCreatureID(item.ItemID);
+                    pItem.HasPet = species && player &&
+                    player->GetBattlePetCountForSpecies(species->ID) > 0;
+            }
+            else
+            {
+                pItem.HasPet = AlreadyOwnProduct(item.ItemID);
+            }
             pItem.PetResult = item.PetResult;
 
             auto dataP = WriteDisplayInfo(item.DisplayInfoID, localeIndex);
@@ -585,12 +633,12 @@ void BattlepayManager::SendProductList()
                 display.Name1 = "All Artifact Appearances";
                 display.Name2 = "Permanently unlock every artifact appearance for all current and future characters on this account. One purchase: 25 Battle Coins.";
                 display.Flags = 4;
-                display.VisualsId = 94022;
+                display.VisualsId = 132645;
                 WorldPackets::BattlePay::BattlePayProductGroup group;
                 group.GroupID = GroupID;
                 group.Name = "Cosmetics";
                 group.Ordering = 98;
-                group.IconFileDataID = 94022;
+                group.IconFileDataID = 132645;
                 response.ProductList.ProductGroup.emplace_back(group);
                 WorldPackets::BattlePay::ProductInfoStruct info;
                 info.ProductID = ProductID;
@@ -640,7 +688,7 @@ void BattlepayManager::SendProductList()
             group.GroupID = 8901;
             group.Name = "Character Services";
             group.Ordering = 99;
-            group.IconFileDataID = 94022;
+            group.IconFileDataID = 1126583;
             response.ProductList.ProductGroup.emplace_back(group);
             for (uint32 id : {189u, 239u})
             {

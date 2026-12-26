@@ -50,7 +50,8 @@ class Transaction;
 typedef std::shared_ptr<Transaction> SQLTransaction;
 
 class SQLQueryHolder;
-typedef std::future<SQLQueryHolder*> QueryResultHolderFuture;
-typedef std::promise<SQLQueryHolder*> QueryResultHolderPromise;
+using SQLQueryHolderPtr = std::unique_ptr<SQLQueryHolder>;
+typedef std::future<SQLQueryHolderPtr> QueryResultHolderFuture;
+typedef std::promise<SQLQueryHolderPtr> QueryResultHolderPromise;
 
 #endif // DatabaseEnvFwd_h__
