@@ -29,6 +29,7 @@
 #include "Timer.h"
 #include "SharedDefines.h"
 #include "DatabaseEnvFwd.h"
+#include "DatabaseReconnectControl.h"
 #include "Opcodes.h"
 #include "QueryCallbackProcessor.h"
 #include "WorldPacket.h"
@@ -790,7 +791,7 @@ class World
         void ShutdownCancel();
         void ShutdownMsg(bool show = false, Player* player = nullptr);
         static uint8 GetExitCode() { return m_ExitCode; }
-        static void StopNow(uint8 exitcode) { m_stopEvent = true; m_ExitCode = exitcode; }
+        static void StopNow(uint8 exitcode) { m_stopEvent = true; m_ExitCode = exitcode; DatabaseReconnectControl::RequestProcessStop(); }
         static bool IsStopped() { return m_stopEvent; }
 
         void Update(uint32 diff);

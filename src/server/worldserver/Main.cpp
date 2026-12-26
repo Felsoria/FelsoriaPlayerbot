@@ -22,6 +22,7 @@
 
 #include <boost/asio/deadline_timer.hpp>
 #include <boost/asio/io_service.hpp>
+#include "ServerSignalThread.h"
 #include <boost/bind/bind.hpp>
 #include <boost/program_options.hpp>
 #include <cds/gc/hp.h>
@@ -196,11 +197,13 @@ extern int main(int argc, char **argv)
     }
 
     // Set signal handlers (this must be done before starting io_service threads, because otherwise they would unblock and exit)
-    boost::asio::signal_set signals(_ioService, SIGINT, SIGTERM);
+    boost::asio::io_service signalService;
+    boost::asio::signal_set signals(signalService, SIGINT, SIGTERM);
 #if PLATFORM == TC_PLATFORM_WINDOWS
     signals.add(SIGBREAK);
 #endif
     signals.async_wait(SignalHandler);
+    ServerSignalThread<boost::asio::io_service> signalThread(signalService);
 
     // Start the Boost based thread pool
     int numThreads = sConfigMgr->GetIntDefault("ThreadPool", 1);
@@ -491,6 +494,7 @@ bool LoadRealmInfo()
 
 void ShutdownThreadPool(std::vector<std::thread>& threadPool)
 {
+    World::StopNow(World::GetExitCode());
     _ioService.stop();
 
     for (auto& thread : threadPool)

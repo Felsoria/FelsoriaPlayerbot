@@ -24,6 +24,7 @@
 */
 
 #include <boost/asio/io_service.hpp>
+#include "ServerSignalThread.h"
 #include <boost/bind/bind.hpp>
 #include <boost/program_options.hpp>
 #include <cds/gc/hp.h>
@@ -163,11 +164,13 @@ int main(int argc, char** argv)
     if (!listener)
         return 1;
 
-    boost::asio::signal_set signals(_ioService, SIGINT, SIGTERM);
+    boost::asio::io_service signalService;
+    boost::asio::signal_set signals(signalService, SIGINT, SIGTERM);
 #if PLATFORM == TC_PLATFORM_WINDOWS
     signals.add(SIGBREAK);
 #endif
     signals.async_wait(SignalHandler);
+    ServerSignalThread<boost::asio::io_service> signalThread(signalService);
 
     // Start the Boost based thread pool
     int numThreads = sConfigMgr->GetIntDefault("ThreadPool", 1);
@@ -264,6 +267,7 @@ int main(int argc, char** argv)
 
     TC_LOG_INFO(LOG_FILTER_BATTLENET, "Halting process...");
 
+    signalThread.Stop();
     signals.cancel();
 
     delete _banExpiryCheckTimer;
@@ -317,7 +321,10 @@ void StopDB()
 void SignalHandler(boost::system::error_code const& error, int /*signalNumber*/)
 {
     if (!error)
+    {
+        DatabaseReconnectControl::RequestProcessStop();
         _ioService.stop();
+    }
 }
 
 void KeepDatabaseAliveHandler(boost::system::error_code const& error)
@@ -349,7 +356,7 @@ void ServiceStatusWatcher(boost::system::error_code const& error)
 {
     if (!error)
     {
-        if (m_ServiceStatus == 0)
+        if (DatabaseReconnectControl::ProcessStopRequested())
         {
             _ioService.stop();
             delete _serviceStatusWatchTimer;
@@ -406,6 +413,7 @@ variables_map GetConsoleArguments(int argc, char** argv, std::string& configFile
 
 void ShutdownThreadPool(std::vector<std::thread>& threadPool)
 {
+    DatabaseReconnectControl::RequestProcessStop();
     _ioService.stop();
 
     for (auto& thread : threadPool)

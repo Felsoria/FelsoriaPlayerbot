@@ -42,6 +42,9 @@ PREFIX = r'''
 #include <thread>
 #include <vector>
 #include "FelsoriaDynamicLifecycle.h"
+#if HAS_RECONNECT_CONTROL
+#include "DatabaseReconnectControl.h"
+#endif
 using uint8 = std::uint8_t; using uint32 = std::uint32_t; using uint64 = std::uint64_t;
 using Seconds = std::chrono::seconds;
 constexpr int CR_UNKNOWN_ERROR=2000, CR_SERVER_GONE_ERROR=2006, CR_SERVER_LOST=2013, CR_SERVER_LOST_EXTENDED=2055;
@@ -159,7 +162,12 @@ public:
 };
 using SQLTransaction=std::shared_ptr<Transaction>;
 struct QueryInfo { std::string query; };
-struct Info { std::string database="fixture", host="local", port_or_socket="0"; };
+struct Info {
+    std::string database="fixture", host="local", port_or_socket="0";
+#if HAS_RECONNECT_CONTROL
+    std::shared_ptr<DatabaseReconnectControl> reconnectControl=std::make_shared<DatabaseReconnectControl>();
+#endif
+};
 class MySQLConnection {
 public:
     Engine& engine;
@@ -330,10 +338,13 @@ def main():
     declarations += '    void RollbackTransaction();\n'
     transaction = (directory / 'Transaction.cpp').read_text(encoding='latin-1')
     transaction = transaction[transaction.index('void Transaction::Append(const char* sql)'):]
-    program = PREFIX + declarations + TASK + '\n'.join(function(source, s) for s in signatures) + '\n' + transaction + TEST
+    control = directory / 'DatabaseReconnectControl.h'
+    program = '#define HAS_RECONNECT_CONTROL ' + str(int(control.exists())) + '\n' + PREFIX + declarations + TASK + '\n'.join(function(source, s) for s in signatures) + '\n' + transaction + TEST
     with tempfile.TemporaryDirectory(prefix='felsoria-transaction-errors-') as name:
         tmp = Path(name)
         shutil.copyfile(args.source_root / 'src/server/game/PlayerBot/FelsoriaDynamicLifecycle.h', tmp / 'FelsoriaDynamicLifecycle.h')
+        if control.exists():
+            shutil.copyfile(control, tmp / control.name)
         cpp, binary = tmp / 'errors.cpp', tmp / 'errors'
         cpp.write_text(program)
         command = ['g++', '-std=c++14', '-Wall', '-Wextra', '-Werror', '-O1', '-g', '-pthread']

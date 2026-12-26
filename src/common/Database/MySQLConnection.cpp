@@ -59,6 +59,7 @@ m_connectionFlags(CONNECTION_ASYNC)
 
 MySQLConnection::~MySQLConnection()
 {
+    m_connectionInfo.reconnectControl->RequestStop();
     // Stop and join the worker before releasing resources it may still use.
     if (m_worker)
         delete m_worker;
@@ -72,7 +73,13 @@ MySQLConnection::~MySQLConnection()
 
 void MySQLConnection::Close()
 {
-    /// Only close us if we're not operating
+    m_connectionInfo.reconnectControl->RequestStop();
+    // Join while the derived connection is still alive: Open can use virtual preparation.
+    if (m_worker)
+    {
+        delete m_worker;
+        m_worker = nullptr;
+    }
     delete this;
 }
 
@@ -232,10 +239,11 @@ bool MySQLConnection::Execute(PreparedStatement* stmt)
             m_lastExecuteError = lErrno ? lErrno : CR_UNKNOWN_ERROR;
             TC_LOG_ERROR(LOG_FILTER_SQL, "SQL(p): %s\n [ERROR]: [%u] %s", m_mStmt->getQueryString(m_queries[index].query).c_str(), lErrno, mysql_stmt_error(msql_STMT));
 
+            m_mStmt->ClearParameters();
+
             if (_HandleMySQLErrno(lErrno))  // If it returns true, an error was handled successfully (i.e. reconnection)
                 return Execute(stmt);       // Try again
 
-            m_mStmt->ClearParameters();
             return false;
         }
 
@@ -247,10 +255,11 @@ bool MySQLConnection::Execute(PreparedStatement* stmt)
             m_lastExecuteError = lErrno ? lErrno : CR_UNKNOWN_ERROR;
             TC_LOG_ERROR(LOG_FILTER_SQL, "SQL(p): %s\n [ERROR]: [%u] %s", m_mStmt->getQueryString(m_queries[index].query).c_str(), lErrno, mysql_stmt_error(msql_STMT));
 
+            m_mStmt->ClearParameters();
+
             if (_HandleMySQLErrno(lErrno))  // If it returns true, an error was handled successfully (i.e. reconnection)
                 return Execute(stmt);       // Try again
 
-            m_mStmt->ClearParameters();
             return false;
         }
 
@@ -288,10 +297,11 @@ QResult MySQLConnection::_Query(PreparedStatement* stmt, MYSQL_RES **pResult, ui
             uint32 lErrno = mysql_errno(m_Mysql);
             TC_LOG_ERROR(LOG_FILTER_SQL, "SQL(p): %s\n [ERROR]: [%u] %s", m_mStmt->getQueryString(m_queries[index].query).c_str(), lErrno, mysql_stmt_error(msql_STMT));
 
+            m_mStmt->ClearParameters();
+
             if (_HandleMySQLErrno(lErrno))  // If it returns true, an error was handled successfully (i.e. reconnection)
                 return _Query(stmt, pResult, pRowCount, pFieldCount);       // Try again
 
-            m_mStmt->ClearParameters();
             return QResult(false, NULL);
         }
 
@@ -301,10 +311,11 @@ QResult MySQLConnection::_Query(PreparedStatement* stmt, MYSQL_RES **pResult, ui
             TC_LOG_ERROR(LOG_FILTER_SQL, "SQL(p): %s\n [ERROR]: [%u] %s",
                 m_mStmt->getQueryString(m_queries[index].query).c_str(), lErrno, mysql_stmt_error(msql_STMT));
 
+            m_mStmt->ClearParameters();
+
             if (_HandleMySQLErrno(lErrno))  // If it returns true, an error was handled successfully (i.e. reconnection)
                 return _Query(stmt, pResult, pRowCount, pFieldCount);      // Try again
 
-            m_mStmt->ClearParameters();
             return QResult(false, NULL);
         }
 
@@ -564,12 +575,12 @@ bool MySQLConnection::_HandleMySQLErrno(uint32 errNo)
         {
             // A replacement connection cannot continue the original transaction.
             // Leave recovery to the next independent operation; never replay this statement.
-            if (m_transactionActive)
+            if (m_transactionActive || m_connectionInfo.reconnectControl->StopRequested())
                 return false;
 
             m_reconnecting = true;
             uint64 const oldThreadId = m_Mysql ? mysql_thread_id(m_Mysql) : 0;
-            for (;;)
+            while (!m_connectionInfo.reconnectControl->StopRequested())
             {
                 // Dispose statements while their connection is still alive.
                 for (MySQLPreparedStatement*& statement : m_stmts)
@@ -592,12 +603,16 @@ bool MySQLConnection::_HandleMySQLErrno(uint32 errNo)
                             (m_connectionFlags & CONNECTION_ASYNC) ? "asynchronous" : "synchronous");
 
                     m_reconnecting = false;
-                    return true;
+                    return !m_connectionInfo.reconnectControl->StopRequested();
                 }
 
                 // Retry without recursively accessing a failed/null MYSQL handle.
-                std::this_thread::sleep_for(std::chrono::seconds(3));
+                if (m_connectionInfo.reconnectControl->WaitForRetry(std::chrono::seconds(3)))
+                    break;
             }
+            m_reconnecting = false;
+            TC_LOG_WARN(LOG_FILTER_SQL, "Database reconnect cancelled during shutdown for `%s`; pending operation failed.", m_connectionInfo.database.c_str());
+            return false;
         }
 
         case ER_LOCK_DEADLOCK:

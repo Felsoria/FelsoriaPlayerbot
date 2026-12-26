@@ -17,6 +17,7 @@
 
 #include "DatabaseWorkerPool.h"
 #include "Transaction.h"
+#include "DatabaseReconnectControl.h"
 #include "Util.h"
 #include "ProducerConsumerQueue.h"
 
@@ -53,6 +54,8 @@ struct MySQLConnectionInfo
         password.assign(tokens[i++]);
         database.assign(tokens[i++]);
     }
+
+    std::shared_ptr<DatabaseReconnectControl> reconnectControl = std::make_shared<DatabaseReconnectControl>();
 
     std::string user;
     std::string password;
