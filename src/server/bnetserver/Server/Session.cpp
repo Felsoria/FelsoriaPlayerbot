@@ -28,6 +28,8 @@
 
 #include <zlib.h>
 #include <memory>
+#include <new>
+#include "Timer.h"
 
 #pragma pack(push, 1)
 
@@ -52,9 +54,39 @@ void Battlenet::Session::AccountInfo::LoadResult(PreparedQueryResult result)
     SecurityLevel = AccountTypes(fields[11].GetUInt8());
 }
 
-Battlenet::Session::Session(tcp::socket&& socket) : BattlenetSocket(std::move(socket)), _accountInfo(new AccountInfo()), _build(0), _authed(false), _requestToken(0)
+uint32 Battlenet::Session::_maxIncomingPayloadSize = Battlenet::Session::DefaultMaxIncomingPayload;
+uint32 Battlenet::Session::_incomingFrameTimeoutMs = 1000 * Battlenet::Session::DefaultIncomingFrameTimeout;
+std::shared_ptr<Battlenet::IncomingBufferBudget> Battlenet::Session::_incomingBudget =
+    std::make_shared<Battlenet::IncomingBufferBudget>(uint64(Battlenet::Session::DefaultIncomingBudgetMiB) * 1024 * 1024);
+
+bool Battlenet::Session::ConfigureIncomingBuffers(int32 payloadBytes, int32 budgetMiB, int32 timeoutSeconds)
 {
-    _headerLengthBuffer.Resize(2);
+    if (payloadBytes < 1 || payloadBytes > 16 * 1024 * 1024 || budgetMiB < 1 || budgetMiB > 16384 ||
+        timeoutSeconds < 1 || timeoutSeconds > 300)
+        return false;
+
+    uint64 const budgetBytes = uint64(budgetMiB) * 1024 * 1024;
+    if (budgetBytes < uint64(payloadBytes) + 65535)
+        return false;
+
+    _incomingBudget = std::make_shared<IncomingBufferBudget>(budgetBytes);
+    _maxIncomingPayloadSize = uint32(payloadBytes);
+    _incomingFrameTimeoutMs = uint32(timeoutSeconds) * 1000;
+    return true;
+}
+
+void Battlenet::Session::ReleaseIncomingFrame()
+{
+    _headerBuffer = MessageBuffer(0);
+    _packetBuffer = MessageBuffer(0);
+    _incomingFrame.Release();
+    _incomingHeaderPrepared = false;
+    _incomingPayloadPrepared = false;
+}
+
+Battlenet::Session::Session(tcp::socket&& socket) : BattlenetSocket(std::move(socket)), _incomingFrame(_incomingBudget),
+_headerLengthBuffer(2), _headerBuffer(0), _packetBuffer(0), _accountInfo(new AccountInfo()), _build(0), _authed(false), _requestToken(0)
+{
 }
 
 Battlenet::Session::~Session() = default;
@@ -88,9 +120,17 @@ void Battlenet::Session::Start()
 
 bool Battlenet::Session::Update()
 {
+    if (_incomingFrame.Bytes() && getMSTimeDiff(_incomingFrameStarted, getMSTime()) > _incomingFrameTimeoutMs)
+    {
+        CloseSocket();
+        ReleaseIncomingFrame();
+        return false;
+    }
+
     if (!BattlenetSocket::Update())
     {
         TC_LOG_TRACE(LOG_FILTER_BATTLENET, "%s BattlenetSocket::Update() failture", GetClientInfo().c_str());
+        ReleaseIncomingFrame();
         return false;
     }
 
@@ -802,24 +842,65 @@ void Battlenet::Session::ReadHandler()
 
 bool Battlenet::Session::ReadHeaderLengthHandler()
 {
+    if (_incomingHeaderPrepared)
+        return true;
+
     uint16 len = *reinterpret_cast<uint16*>(_headerLengthBuffer.GetReadPointer());
     EndianConvertReverse(len);
-    _headerBuffer.Resize(len);
+    if (!_incomingFrame.TryAdd(len))
+        return false;
+    _incomingFrameStarted = getMSTime();
+
+    try
+    {
+        _headerBuffer = MessageBuffer(len);
+        _incomingHeaderPrepared = true;
+    }
+    catch (std::bad_alloc const&)
+    {
+        ReleaseIncomingFrame();
+        return false;
+    }
     return true;
 }
 
 bool Battlenet::Session::ReadHeaderHandler()
 {
+    if (_incomingPayloadPrepared)
+        return true;
+
     Header header;
     if (!header.ParseFromArray(_headerBuffer.GetReadPointer(), _headerBuffer.GetActiveSize()))
+    {
+        ReleaseIncomingFrame();
         return false;
+    }
 
-    _packetBuffer.Resize(header.size());
+    if (header.size() > _maxIncomingPayloadSize || !_incomingFrame.TryAdd(header.size()))
+    {
+        ReleaseIncomingFrame();
+        return false;
+    }
+
+    try
+    {
+        _packetBuffer = MessageBuffer(header.size());
+        _incomingPayloadPrepared = true;
+    }
+    catch (std::bad_alloc const&)
+    {
+        ReleaseIncomingFrame();
+        return false;
+    }
     return true;
 }
 
 bool Battlenet::Session::ReadDataHandler()
 {
+    // Free framing storage and credits on return or exception; never delete Session.
+    auto releaseFrame = [this](void*) { ReleaseIncomingFrame(); };
+    std::unique_ptr<void, decltype(releaseFrame)> frameGuard(this, releaseFrame);
+
     Header header;
     ASSERT(header.ParseFromArray(_headerBuffer.GetReadPointer(), _headerBuffer.GetActiveSize()));
 
