@@ -20,6 +20,7 @@
 
 #include "Common.h"
 #include "Log.h"
+#include "DatabaseReconnectControl.h"
 #include <cstring>
 #include <windows.h>
 #include <winsvc.h>
@@ -160,6 +161,7 @@ void WINAPI ServiceControlHandler(DWORD controlCode)
             SetServiceStatus(serviceStatusHandle, &serviceStatus);
 
             m_ServiceStatus = 0;
+            DatabaseReconnectControl::RequestProcessStop();
             return;
 
         case SERVICE_CONTROL_PAUSE:

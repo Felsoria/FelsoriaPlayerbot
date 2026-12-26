@@ -61,6 +61,7 @@ class DatabaseWorkerPool
     std::vector<std::vector<T*>> _connections;
     uint32 _connectionCount[2];                     //! Counter of MySQL connections;
     MySQLConnectionInfo _connectionInfo;
+    std::shared_ptr<DatabaseReconnectControl> _reconnectControl = _connectionInfo.reconnectControl;
     DatabaseTaskCompletionTracker _asyncCompletion;
     std::mutex _syncConnectionMutex;
     std::condition_variable _syncConnectionAvailable;
@@ -85,6 +86,7 @@ public:
     {
         bool res = true;
         _connectionInfo = MySQLConnectionInfo(infoString);
+        _connectionInfo.reconnectControl = _reconnectControl;
 
         TC_LOG_INFO(LOG_FILTER_SQL_DRIVER, "Opening DatabasePool '%s'. Asynchronous connections: %u, synchronous connections: %u.", GetDatabaseName(), async_threads, synch_threads);
 
@@ -101,8 +103,11 @@ public:
         return res;
     }
 
+    void StopReconnecting() { _reconnectControl->RequestStop(); }
+
     void Close()
     {
+        StopReconnecting();
         TC_LOG_INFO(LOG_FILTER_SQL_DRIVER, "Closing down DatabasePool '%s'.", GetDatabaseName());
 
         for (uint8 i = 0; i < _connectionCount[IDX_ASYNC]; ++i)
