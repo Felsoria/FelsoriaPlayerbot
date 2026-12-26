@@ -265,7 +265,13 @@ bool InstanceSave::RemoveGroup(Group* group)
     _groupListLock.lock();
     m_groupList.remove(group);
     _groupListLock.unlock();
-    return UnloadIfEmpty();
+    bool const isStillValid = UnloadIfEmpty();
+
+    // Match RemovePlayer: release the orphan only when the manager relinquished it.
+    if (m_toDelete)
+        delete this;
+
+    return isStillValid;
 }
 
 void InstanceSave::DeleteFromDB()
