@@ -22,6 +22,7 @@
 
 #include <boost/asio/deadline_timer.hpp>
 #include <boost/asio/io_service.hpp>
+#include <cstdlib>
 #include "ServerSignalThread.h"
 #include <boost/bind/bind.hpp>
 #include <boost/program_options.hpp>
@@ -635,24 +636,8 @@ void FreezeDetectorHandler(const boost::system::error_code& error)
                                 system(buffer.c_str());*/
                                 #endif
 
-                                instanced->TerminateThread();
-
-                                if (std::thread* _thread = instances->_zoneThreads[instanced->GetInstanceId()])
-                                {
-                                    sLog->outFreeze("Map %u zone %u detach thread", i, instanced->GetInstanceId());
-                                    _thread->detach();
-                                    sLog->outFreeze("Map %u zone %u cancel thread", i, instanced->GetInstanceId());
-                                    #ifndef WIN32
-                                    pthread_cancel(_thread->native_handle());
-                                    #else
-                                    TerminateThread(_thread->native_handle(), 0);
-                                    #endif
-                                    sLog->outFreeze("Map %u zone %u delete thread", i, instanced->GetInstanceId());
-                                    delete _thread;
-                                }
-                                sLog->outFreeze("Map %u zone %u start new thread", i, instanced->GetInstanceId());
-                                instances->_zoneThreads[instanced->GetInstanceId()] = new std::thread(&Map::UpdateLoop, instanced, instanced->GetInstanceId());
-                                _lastZoneChangeMsTime[instanced->GetInstanceId()] = curtime;
+                                TC_LOG_ERROR(LOG_FILTER_WORLDSERVER, "Cannot safely restart a frozen instance map; aborting worldserver.");
+                                std::abort();
                             }
                         }
                     }
@@ -682,24 +667,8 @@ void FreezeDetectorHandler(const boost::system::error_code& error)
                         system(buffer.c_str());*/
                         #endif
 
-                        map->TerminateThread();
-
-                        if (std::thread* _thread = sMapMgr->_mapThreads[i])
-                        {
-                            sLog->outFreeze("Map %u detach thread", i);
-                            _thread->detach();
-                            sLog->outFreeze("Map %u cancel thread", i);
-                            #ifndef WIN32
-                            pthread_cancel(_thread->native_handle());
-                            #else
-                            TerminateThread(_thread->native_handle(), 0);
-                            #endif
-                            sLog->outFreeze("Map %u delete thread", i);
-                            delete _thread;
-                        }
-                        sLog->outFreeze("Map %u start new thread", i);
-                        sMapMgr->_mapThreads[i] = new std::thread(&Map::UpdateLoop, map, i);
-                        _lastMapChangeMsTime[i] = curtime;
+                        TC_LOG_ERROR(LOG_FILTER_WORLDSERVER, "Cannot safely restart a frozen base map; aborting worldserver.");
+                        std::abort();
                     }
                 }
             }
