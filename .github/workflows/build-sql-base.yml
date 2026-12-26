@@ -36,6 +36,7 @@ jobs:
           python3 .github/scripts/test-player-ai-destruction.py --sanitizers
           python3 .github/scripts/test-instance-reset-lock.py --sanitizers
           python3 .github/scripts/test-direct-statement-owner.py --sanitizers
+          python3 .github/scripts/test-query-holder-ownership.py --sanitizers
           python3 .github/scripts/test-instance-reset-id.py --sanitizers
           g++ -std=c++14 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -I src/common -I src/common/Utilities -I src/server/game/PlayerBot .github/scripts/test-bot-ai-retirement.cpp src/common/Utilities/EventProcessor.cpp -o "$RUNNER_TEMP/felsoria-ai-retirement-test"
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "$RUNNER_TEMP/felsoria-ai-retirement-test"

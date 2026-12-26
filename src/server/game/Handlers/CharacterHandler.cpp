@@ -45,6 +45,7 @@
 #include "SocialMgr.h"
 #include "AccountMgr.h"
 #include <boost/regex.hpp>
+#include <memory>
 #include "BattlegroundPackets.h"
 #include "GitRevision.h"
 #include "ArtifactPackets.h"
@@ -650,11 +651,11 @@ void WorldSession::HandleLoadScreenOpcode(WorldPackets::Character::LoadingScreen
 
 void WorldSession::HandlePlayerLogin(LoginQueryHolder* holder)
 {
+    std::unique_ptr<LoginQueryHolder> holderOwner(holder);
     auto playerGuid = holder->GetGuid();
     if (!FelsoriaCanLogin(playerGuid.GetCounter()))
     {
         KickPlayer();
-        delete holder;
         return;
     }
 
@@ -669,7 +670,6 @@ void WorldSession::HandlePlayerLogin(LoginQueryHolder* holder)
         SetPlayer(nullptr);
         KickPlayer();                                       // disconnect client, player no set to session and it will not deleted or saved at kick
         delete pCurrChar;                                   // delete it manually
-        delete holder;                                      // delete all unprocessed queries
         m_playerLoading.Clear();
         return;
     }
@@ -1095,7 +1095,6 @@ void WorldSession::HandlePlayerLogin(LoginQueryHolder* holder)
         }
     });
 
-    delete holder;
 }
 
 void WorldSession::HandleSetFactionAtWar(WorldPackets::Character::SetFactionAtWar& packet)
@@ -2442,6 +2441,7 @@ void WorldSession::HandleEngineSurvey(WorldPackets::Character::EngineSurvey& pac
 
 void WorldSession::HandleBotPlayerLogin(LoginQueryHolder* holder)
 {
+    std::unique_ptr<LoginQueryHolder> holderOwner(holder);
     auto playerGuid = holder->GetGuid();
 
     auto pCurrChar = new Player(this);
@@ -2456,7 +2456,6 @@ void WorldSession::HandleBotPlayerLogin(LoginQueryHolder* holder)
         SetPlayer(nullptr);
         KickPlayer();                                       // disconnect client, player no set to session and it will not deleted or saved at kick
         delete pCurrChar;                                   // delete it manually
-        delete holder;                                      // delete all unprocessed queries
         m_playerLoading.Clear();
         return;
     }
@@ -2848,5 +2847,4 @@ void WorldSession::HandleBotPlayerLogin(LoginQueryHolder* holder)
 
         }
 
-    delete holder;
 }

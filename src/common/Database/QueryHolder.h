@@ -27,7 +27,7 @@ class SQLQueryHolder
     std::vector<SQLResultPair> m_queries;
 public:
     SQLQueryHolder() {}
-    ~SQLQueryHolder();
+    virtual ~SQLQueryHolder();
     bool SetQuery(size_t index, const char *sql);
     bool SetPreparedQuery(size_t index, PreparedStatement* stmt);
     void SetSize(size_t size);
@@ -39,9 +39,8 @@ public:
 
 class SQLQueryHolderTask : public SQLOperation
 {
-    SQLQueryHolder* m_holder;
+    SQLQueryHolderPtr m_holder;
     QueryResultHolderPromise m_result;
-    bool m_executed;
 
 public:
     SQLQueryHolderTask(SQLQueryHolder* holder);
