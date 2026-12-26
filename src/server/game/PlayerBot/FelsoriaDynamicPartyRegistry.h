@@ -2,40 +2,50 @@
 #define FELSORIA_DYNAMIC_PARTY_REGISTRY_H
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <mutex>
-#include <set>
+#include <memory>
 #include <utility>
 #include <vector>
 
 namespace FelsoriaDynamicPartyRegistry
 {
+// Group owns this token. In-flight observations can retain it after disband,
+// without retaining Group or a permanent history of closed group identifiers.
+class Lifetime
+{
+    friend class Registry;
+    std::atomic<bool> closed{false};
+};
 // Only native membership events may remove an observed owner or member.
 // Readiness, map transfers, an empty DB read and snapshot age do not do so.
 class Registry
 {
     struct Party
     {
+        std::shared_ptr<Lifetime> lifetime;
         std::vector<std::uint32_t> members;
         std::map<std::uint32_t, std::uint32_t> humans; // character -> account
     };
     mutable std::mutex lock;
     std::map<std::uint64_t, Party> parties;
-    std::set<std::uint64_t> closed;
 
 public:
-    bool Observe(std::uint64_t group, std::vector<std::uint32_t> members,
+    bool Observe(std::uint64_t group, std::shared_ptr<Lifetime> const& lifetime,
+        std::vector<std::uint32_t> members,
         std::map<std::uint32_t, std::uint32_t> humans)
     {
         std::lock_guard<std::mutex> guard(lock);
-        if (!group || closed.count(group)) return false;
+        if (!group || !lifetime || lifetime->closed.load()) return false;
         for (auto it = humans.begin(); it != humans.end(); )
             if (std::find(members.begin(), members.end(), it->first) == members.end())
                 it = humans.erase(it);
             else
                 ++it;
         auto found = parties.find(group);
+        if (found != parties.end() && found->second.lifetime != lifetime) return false;
         if (found != parties.end())
             for (auto const& human : found->second.humans)
                 if (std::find(members.begin(), members.end(), human.first) != members.end())
@@ -44,7 +54,7 @@ public:
             return parties.erase(group) != 0;
         if (found != parties.end() && found->second.members == members && found->second.humans == humans)
             return false;
-        parties[group] = {std::move(members), std::move(humans)};
+        parties[group] = {lifetime, std::move(members), std::move(humans)};
         return true;
     }
 
@@ -66,11 +76,15 @@ public:
         return parties.erase(group) != 0;
     }
 
-    bool Close(std::uint64_t group)
+    bool Close(std::uint64_t group, std::shared_ptr<Lifetime> const& lifetime)
     {
         std::lock_guard<std::mutex> guard(lock);
-        closed.insert(group);
-        return parties.erase(group) != 0;
+        if (!lifetime) return false;
+        lifetime->closed.store(true);
+        auto found = parties.find(group);
+        if (found == parties.end() || found->second.lifetime != lifetime) return false;
+        parties.erase(found);
+        return true;
     }
 
     bool Contains(std::uint64_t group) const

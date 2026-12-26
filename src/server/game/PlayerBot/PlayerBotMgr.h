@@ -332,7 +332,7 @@ public:
     bool IsDynamicBotPartyHumanConnected(Player const* player) const;
     void SyncDynamicPartyGroup(Group const* group, bool initialOnly = false);
     void RemoveDynamicPartyMember(ObjectGuid const& group, ObjectGuid const& member);
-    void ForgetDynamicPartyGroup(ObjectGuid const& group);
+    void ForgetDynamicPartyGroup(Group const* group);
     bool IsDynamicPartyMemberProtected(ObjectGuid const& group, ObjectGuid const& member) const;
     bool IsRememberedDynamicParty(uint32 guid) const;
     bool IsRememberedDynamicPartyOwner(uint32 member, uint32 human) const;
