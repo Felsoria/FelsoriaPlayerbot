@@ -593,19 +593,40 @@ void WorldSession::HandlePetBattleFinalNotify(WorldPackets::BattlePet::NullCmsg&
 void WorldSession::HandlePetBattleQuitNotify(WorldPackets::BattlePet::NullCmsg& /*packet*/)
 { }
 
+
+enum PetReleasableFlags
+{
+    PETRELEASABLE_FLAG_NONE = 0,
+    PETRELEASABLE_FLAG_RELEASABLE = 1,
+    PETRELEASABLE_FLAG_NOT_RELEASABLE = 2
+};
+
 void WorldSession::HandleBattlePetDelete(WorldPackets::BattlePet::BattlePetGuidRead& packet)
 {
     auto battlePet = _player->GetBattlePet(packet.BattlePetGUID);
     if (!battlePet)
         return;
 
-    if (sDB2Manager.HasBattlePetSpeciesFlag(battlePet->Species, BATTLEPET_SPECIES_FLAG_RELEASABLE))
+    bool isReleasable = sDB2Manager.HasBattlePetSpeciesFlag(
+        battlePet->Species, BATTLEPET_SPECIES_FLAG_RELEASABLE);
+
+    uint8 petCount = _player->GetBattlePetCountForSpecies(battlePet->Species);
+
+    PetReleasableFlags releasableFlag = PETRELEASABLE_FLAG_NONE;
+
+    if (isReleasable || petCount > 1)
+        releasableFlag = PETRELEASABLE_FLAG_RELEASABLE;
+    else
+        releasableFlag = PETRELEASABLE_FLAG_NOT_RELEASABLE;
+
+    if (releasableFlag != PETRELEASABLE_FLAG_RELEASABLE)
         return;
 
     SendBattlePetDeleted(packet.BattlePetGUID);
     battlePet->Remove(nullptr);
     _player->_battlePets.erase(packet.BattlePetGUID);
 }
+
 
 void WorldSession::HandleBattlePetRequestJournal(WorldPackets::BattlePet::NullCmsg& /*packet*/)
 {

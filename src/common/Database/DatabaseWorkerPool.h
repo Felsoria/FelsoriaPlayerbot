@@ -28,6 +28,9 @@
 #include "QueryHolder.h"
 #include "AdhocStatement.h"
 #include <mysqld_error.h>
+#include <memory>
+#include <condition_variable>
+#include <mutex>
 #include "DatabaseEnvFwd.h"
 #include "QueryCallback.h"
 
@@ -57,6 +60,8 @@ class DatabaseWorkerPool
     std::vector<std::vector<T*>> _connections;
     uint32 _connectionCount[2];                     //! Counter of MySQL connections;
     MySQLConnectionInfo _connectionInfo;
+    std::mutex _syncConnectionMutex;
+    std::condition_variable _syncConnectionAvailable;
 
 public:
     DatabaseWorkerPool()
@@ -164,7 +169,7 @@ public:
 
         T* t = GetFreeConnection();
         t->Execute(sql);
-        t->Unlock();
+        ReleaseConnection(t);
     }
 
     //! Directly executes a one-way SQL operation in string format -with variable args-, that will block the calling thread until finished.
@@ -179,12 +184,13 @@ public:
     }
 
     //! Directly executes a one-way SQL operation in prepared statement format, that will block the calling thread until finished.
-    //! Statement must be prepared with the CONNECTION_SYNCH flag.
+    //! Statement must be prepared with the CONNECTION_SYNCH flag; ownership transfers to this call.
     void DirectExecute(PreparedStatement* stmt)
     {
+        std::unique_ptr<PreparedStatement> statementOwner(stmt);
         T* t = GetFreeConnection();
-        t->Execute(stmt);
-        t->Unlock();
+        t->Execute(statementOwner.get());
+        ReleaseConnection(t);
     }
 
     /**
@@ -199,7 +205,7 @@ public:
             conn = GetFreeConnection();
 
         ResultSet* result = conn->Query(sql);
-        conn->Unlock();
+        ReleaseConnection(conn);
         if (!result || !result->GetRowCount())
         {
             delete result;
@@ -238,7 +244,7 @@ public:
     {
         T* t = GetFreeConnection();
         PreparedResultSet* ret = t->Query(stmt);
-        t->Unlock();
+        ReleaseConnection(t);
 
         //! Delete proxy-class. Not needed anymore
         delete stmt;
@@ -345,7 +351,7 @@ public:
         int errorCode = con->ExecuteTransaction(transaction);
         if (!errorCode)
         {
-            con->Unlock();      // OK, operation succesful
+            ReleaseConnection(con);      // OK, operation succesful
             return;
         }
 
@@ -364,7 +370,7 @@ public:
         //! Clean up now.
         transaction->Cleanup();
 
-        con->Unlock();
+        ReleaseConnection(con);
     }
 
     //! Method used to execute prepared statements in a diverse context.
@@ -392,7 +398,7 @@ public:
     */
 
     //! Automanaged (internally) pointer to a prepared statement object for usage in upper level code.
-    //! Pointer is deleted in this->Query(PreparedStatement*) or PreparedStatementTask::~PreparedStatementTask.
+    //! Pointer is deleted in Query/DirectExecute(PreparedStatement*) or PreparedStatementTask::~PreparedStatementTask.
     //! This object is not tied to the prepared statement on the MySQL context yet until execution.
     PreparedStatement* GetPreparedStatement(uint32 index)
     {
@@ -421,7 +427,7 @@ public:
             if (t->LockIfReady())
             {
                 t->Ping();
-                t->Unlock();
+                ReleaseConnection(t);
             }
         }
 
@@ -505,23 +511,35 @@ private:
         _queue->Push(op);
     }
 
+    void ReleaseConnection(MySQLConnection* connection)
+    {
+        {
+            // Pair unlock with the availability check to avoid a lost wakeup.
+            std::lock_guard<std::mutex> lock(_syncConnectionMutex);
+            connection->Unlock();
+        }
+        _syncConnectionAvailable.notify_one();
+    }
+
     //! Gets a free connection in the synchronous connection pool.
-    //! Caller MUST call t->Unlock() after touching the MySQL context to prevent deadlocks.
+    //! Caller must return it through ReleaseConnection after using the MySQL context.
     T* GetFreeConnection()
     {
-        uint8 i = 0;
+        std::unique_lock<std::mutex> lock(_syncConnectionMutex);
         size_t num_cons = _connectionCount[IDX_SYNCH];
-        //! Block forever until a connection is free
+        ASSERT(num_cons);
         for (;;)
         {
-            T* t = _connections[IDX_SYNCH][++i % num_cons];
-            //! Must be matched with t->Unlock() or you will get deadlocks
-            if (t->LockIfReady())
-                return t;
-        }
+            for (size_t i = 0; i < num_cons; ++i)
+            {
+                T* t = _connections[IDX_SYNCH][(i + 1) % num_cons];
+                if (t->LockIfReady())
+                    return t;
+            }
 
-        //! This will be called when Celine Dion learns to sing
-        return NULL;
+            // Close requires all pool users to have exited; retain that contract.
+            _syncConnectionAvailable.wait(lock);
+        }
     }
 };
 

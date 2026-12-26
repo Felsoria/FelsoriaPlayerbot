@@ -478,6 +478,16 @@ m_achievementMgr(sf::safe_ptr<AchievementMgr<Player>>(this))
 
 Player::~Player()
 {
+    // AI ownership ends here, after native aura/map cleanup restored any saved AI.
+    UnitAI* const currentAI = i_AI;
+    UnitAI* const disabledAI = i_disabledAI;
+    i_AI = nullptr;
+    i_disabledAI = nullptr;
+    IsAIEnabled = false;
+    if (disabledAI != currentAI)
+        delete disabledAI;
+    delete currentAI;
+
     // it must be unloaded already in PlayerLogout and accessed only for loggined player
     //m_social = NULL;
     delete m_PlayerBotSetting;
