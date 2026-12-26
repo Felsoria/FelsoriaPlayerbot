@@ -633,7 +633,7 @@ class Map
 
         uint32 m_updateTime;
         uint32 m_sessionTime;
-        uint32 m_mapLoopCounter;
+        std::atomic<uint32> m_mapLoopCounter;
 
         std::set<OutdoorPvP*>* OutdoorPvPList{};
         std::set<Battlefield*>* BattlefieldList;
