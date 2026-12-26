@@ -22,6 +22,7 @@
 #include "MySQLConnection.h"
 #include "Transaction.h"
 #include "DatabaseWorker.h"
+#include "DatabaseTaskCompletion.h"
 #include "PreparedStatement.h"
 #include "Log.h"
 #include "QueryResult.h"
@@ -60,6 +61,7 @@ class DatabaseWorkerPool
     std::vector<std::vector<T*>> _connections;
     uint32 _connectionCount[2];                     //! Counter of MySQL connections;
     MySQLConnectionInfo _connectionInfo;
+    DatabaseTaskCompletionTracker _asyncCompletion;
     std::mutex _syncConnectionMutex;
     std::condition_variable _syncConnectionAvailable;
 
@@ -443,11 +445,11 @@ public:
         return _connectionInfo.database.c_str();
     }
 
+    //! Wait for previously submitted work, including active operations. Not a SQL-success result.
+    //! Call from outside this pool's worker threads.
     void WaitExecution()
     {
-        while (!_queue->Empty())
-        {
-        }
+        _asyncCompletion.Wait();
     }
 private:
     bool OpenConnections(InternalIndex type, uint8 numConnections)
@@ -508,7 +510,10 @@ private:
 
     void Enqueue(SQLOperation* op)
     {
-        _queue->Push(op);
+        std::unique_ptr<SQLOperation> owner(op);
+        owner->SetCompletion(_asyncCompletion.Register());
+        _queue->Push(owner.get());
+        owner.release();
     }
 
     void ReleaseConnection(MySQLConnection* connection)

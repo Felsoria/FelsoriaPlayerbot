@@ -19,6 +19,7 @@
 #define _SQLOPERATION_H
 
 #include "QueryResult.h"
+#include "DatabaseTaskCompletion.h"
 
 //- Forward declare (don't include header to prevent circular includes)
 class PreparedStatement;
@@ -57,7 +58,11 @@ class SQLOperation
 {
     public:
         SQLOperation(): m_conn(NULL) { }
-        virtual ~SQLOperation() { }
+        virtual ~SQLOperation()
+        {
+            if (_completion)
+                _completion->Complete();
+        }
 
         virtual int call()
         {
@@ -70,6 +75,16 @@ class SQLOperation
         MySQLConnection* m_conn;
 
     private:
+        template <class T> friend class DatabaseWorkerPool;
+
+        void SetCompletion(std::shared_ptr<DatabaseTaskCompletion> completion)
+        {
+            assert(!_completion);
+            _completion = std::move(completion);
+        }
+
+        std::shared_ptr<DatabaseTaskCompletion> _completion;
+
         SQLOperation(SQLOperation const& right) = delete;
         SQLOperation& operator=(SQLOperation const& right) = delete;
 };

@@ -168,6 +168,9 @@ def main():
         tmp = Path(name)
         for f in ['DatabaseWorker.cpp', 'DatabaseWorker.h', 'SQLOperation.h']:
             shutil.copyfile(args.source_root / 'src/common/Database' / f, tmp / f)
+        completion = args.source_root / 'src/common/Database' / 'DatabaseTaskCompletion.h'
+        if completion.exists():
+            shutil.copyfile(completion, tmp / completion.name)
         shutil.copyfile(args.source_root / 'src/common/Threading/ProducerConsumerQueue.h', tmp / 'ActualProducerConsumerQueue.h')
         fixtures = {'ProducerConsumerQueue.h': QUEUE, 'cds/init.h': CDS, 'cds/gc/hp.h': '#pragma once\n',
                     'Define.h': '#pragma once\n', 'DatabaseEnv.h': '#pragma once\n',
