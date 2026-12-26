@@ -25,7 +25,11 @@ public:
 
     void freeze()
     {
-        frozen_.store(true, std::memory_order_release);
+        {
+            // Pair predicate publication with pop's wait to avoid a lost wakeup.
+            std::lock_guard<std::mutex> guard(mutex_);
+            frozen_.store(true, std::memory_order_release);
+        }
         waitCond_.notify_all();
     }
 
