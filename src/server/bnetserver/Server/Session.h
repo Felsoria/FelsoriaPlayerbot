@@ -22,6 +22,7 @@
 #include "SslContext.h"
 #include "SslSocket.h"
 #include "Socket.h"
+#include "IncomingBufferBudget.h"
 #include "BigNumber.h"
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ssl.hpp>
@@ -111,6 +112,12 @@ namespace Battlenet
             std::unordered_map<std::string /*subRegion*/, LastPlayedCharacterInfo> LastPlayedCharacters;
         };
 
+        static constexpr int32 DefaultMaxIncomingPayload = 1024 * 1024;
+        // Startup only: configure before network threads or sessions exist.
+        static bool ConfigureIncomingBuffers(int32 payloadBytes, int32 budgetMiB, int32 timeoutSeconds);
+        static constexpr int32 DefaultIncomingBudgetMiB = 128;
+        static constexpr int32 DefaultIncomingFrameTimeout = 30;
+
         explicit Session(tcp::socket&& socket);
         ~Session();
 
@@ -155,6 +162,17 @@ namespace Battlenet
         uint32 GetLastCharPlayed(std::unordered_map<std::string, Variant const*> const& params, game_utilities::v1::ClientResponse* response);
         uint32 GetRealmList(std::unordered_map<std::string, Variant const*> const& params, game_utilities::v1::ClientResponse* response);
         uint32 JoinRealm(std::unordered_map<std::string, Variant const*> const& params, game_utilities::v1::ClientResponse* response);
+
+        static uint32 _maxIncomingPayloadSize;
+        static uint32 _incomingFrameTimeoutMs;
+        static std::shared_ptr<IncomingBufferBudget> _incomingBudget;
+        void ReleaseIncomingFrame();
+
+        // Declared before buffers so credits are released after their destruction.
+        IncomingBufferReservation _incomingFrame;
+        uint32 _incomingFrameStarted = 0;
+        bool _incomingHeaderPrepared = false;
+        bool _incomingPayloadPrepared = false;
 
         MessageBuffer _headerLengthBuffer;
         MessageBuffer _headerBuffer;

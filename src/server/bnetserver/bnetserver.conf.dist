@@ -81,6 +81,22 @@ LoginREST.LocalAddress=127.0.0.1
 
 BindIP = "0.0.0.0"
 
+# Maximum bytes in one incoming Battle.net payload, checked before allocation.
+# Operational limit, not a protocol maximum. Valid range: 1-16777216 bytes.
+# Read once at startup. Increase only for validated legitimate client requirements.
+# Header framing, TLS and outgoing buffers are separate from this payload limit.
+Network.MaxIncomingPayloadSize = 1048576
+
+# Shared framing-byte reservations across Battle.net sessions (MiB), startup only.
+# Range: 1-16384; must hold MaxIncomingPayloadSize plus the 65535-byte header bound.
+# A full budget rejects a frame without waiting on the network thread.
+# This excludes TLS, socket buffers, allocator overhead and retained RPC objects.
+Network.IncomingBufferBudgetMiB = 128
+
+# Maximum time to finish one incoming frame after its header length is known.
+# Range: 1-300 seconds, checked by the existing session update (no extra timer).
+Network.IncomingFrameTimeout = 30
+
 #
 #    UseProcessors
 #        Description: Processors mask for Windows and Linux based multi-processor systems.

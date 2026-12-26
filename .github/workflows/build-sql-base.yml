@@ -59,6 +59,7 @@ jobs:
           python3 .github/scripts/test-login-rest-soap-cleanup.py --sanitizers
           python3 .github/scripts/test-rest-address-selection.py --sanitizers
           python3 .github/scripts/test-bnet-session-state.py --sanitizers
+          python3 .github/scripts/test-bnet-inbound-budget.py --sanitizers
           python3 .github/scripts/test-publish-sql-release.py
           python3 .github/scripts/test-battlepet-release.py
 

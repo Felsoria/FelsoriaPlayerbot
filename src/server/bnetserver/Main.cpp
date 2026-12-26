@@ -153,6 +153,15 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    if (!Battlenet::Session::ConfigureIncomingBuffers(
+        sConfigMgr->GetIntDefault("Network.MaxIncomingPayloadSize", Battlenet::Session::DefaultMaxIncomingPayload),
+        sConfigMgr->GetIntDefault("Network.IncomingBufferBudgetMiB", Battlenet::Session::DefaultIncomingBudgetMiB),
+        sConfigMgr->GetIntDefault("Network.IncomingFrameTimeout", Battlenet::Session::DefaultIncomingFrameTimeout)))
+    {
+        TC_LOG_ERROR(LOG_FILTER_GENERAL, "Invalid incoming buffer settings: payload 1-16777216 bytes, budget 1-16384 MiB (must hold payload + 65535 bytes), timeout 1-300 seconds");
+        return 1;
+    }
+
     int const networkThreads = sConfigMgr->GetIntDefault("Network.Threads", 1);
     if (networkThreads <= 0)
     {
