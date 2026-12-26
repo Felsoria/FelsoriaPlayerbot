@@ -69,12 +69,11 @@ void FunctionProcessor::AddFunction(std::function<void()> && Function, uint64 e_
 
 void FunctionProcessor::AddFunctionsFromQueue()
 {
-    if (m_functions_queue.empty())
-        return;
-
     FunctionList tempFunctions;
     {
         std::lock_guard<std::recursive_mutex> _queue_lock(m_queue_lock);
+        if (m_functions_queue.empty())
+            return;
         std::swap(tempFunctions, m_functions_queue);
     }
     FunctionList::iterator itr = tempFunctions.begin();
@@ -99,6 +98,7 @@ uint32 FunctionProcessor::Size() const
 
 uint32 FunctionProcessor::SizeQueue() const
 {
+    std::lock_guard<std::recursive_mutex> _queue_lock(m_queue_lock);
     return m_functions_queue.size();
 }
 

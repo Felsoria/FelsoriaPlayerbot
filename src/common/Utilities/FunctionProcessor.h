@@ -44,7 +44,7 @@ class FunctionProcessor
         std::atomic<uint64> m_time;
         FunctionList m_functions;
         FunctionList m_functions_queue;
-        std::recursive_mutex m_queue_lock;
+        mutable std::recursive_mutex m_queue_lock;
         bool clean;
 };
 #endif
