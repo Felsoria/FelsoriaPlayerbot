@@ -99,7 +99,7 @@ bool Battlenet::Session::Update()
 
 uint32 Battlenet::Session::GetAccountId() const
 {
-    return _accountInfo->Id;
+    return IsAuthenticated() ? _accountInfo->Id : 0;
 }
 
 void Battlenet::Session::SendRequest(uint32 serviceHash, uint32 methodId, pb::Message const* request, std::function<void(MessageBuffer)> callback)
@@ -249,10 +249,13 @@ uint32 Battlenet::Session::HandleLogon(authentication::v1::LogonRequest const* l
 
 uint32 Battlenet::Session::HandleVerifyWebCredentials(authentication::v1::VerifyWebCredentialsRequest const* verifyWebCredentialsRequest)
 {
+    _authed = false;
+    _accountInfo.reset();
+
     authentication::v1::LogonResult logonResult;
     logonResult.set_error_code(0);
-    _accountInfo = sLoginService.VerifyLoginTicket(verifyWebCredentialsRequest->web_credentials());
-    if (!_accountInfo)
+    auto accountInfo = sLoginService.VerifyLoginTicket(verifyWebCredentialsRequest->web_credentials());
+    if (!accountInfo)
     {
         TC_LOG_TRACE(LOG_FILTER_BATTLENET, "%s Battlenet::Session::HandleVerifyWebCredentials ERROR_DENIED", GetClientInfo().c_str());
         return ERROR_DENIED;
@@ -261,39 +264,39 @@ uint32 Battlenet::Session::HandleVerifyWebCredentials(authentication::v1::Verify
     std::string ip_address = GetRemoteIpAddress().to_string();
 
     // If the IP is 'locked', check that the player comes indeed from the correct IP address
-    if (_accountInfo->IsLockedToIP)
+    if (accountInfo->IsLockedToIP)
     {
         TC_LOG_DEBUG(LOG_FILTER_BATTLENET, "[Session::HandleVerifyWebCredentials] Account '%s' is locked to IP - '%s' is logging in from '%s'",
-            _accountInfo->Login.c_str(), _accountInfo->LastIP.c_str(), ip_address.c_str());
+            accountInfo->Login.c_str(), accountInfo->LastIP.c_str(), ip_address.c_str());
 
-        if (_accountInfo->LastIP != ip_address)
+        if (accountInfo->LastIP != ip_address)
             return ERROR_RISK_ACCOUNT_LOCKED;
     }
     else
     {
-        TC_LOG_DEBUG(LOG_FILTER_BATTLENET, "[Session::HandleVerifyWebCredentials] Account '%s' is not locked to ip", _accountInfo->Login.c_str());
-        if (_accountInfo->LockCountry.empty() || _accountInfo->LockCountry == "00")
-            TC_LOG_DEBUG(LOG_FILTER_BATTLENET, "[Session::HandleVerifyWebCredentials] Account '%s' is not locked to country", _accountInfo->Login.c_str());
-        else if (!_accountInfo->LockCountry.empty() && !_ipCountry.empty())
+        TC_LOG_DEBUG(LOG_FILTER_BATTLENET, "[Session::HandleVerifyWebCredentials] Account '%s' is not locked to ip", accountInfo->Login.c_str());
+        if (accountInfo->LockCountry.empty() || accountInfo->LockCountry == "00")
+            TC_LOG_DEBUG(LOG_FILTER_BATTLENET, "[Session::HandleVerifyWebCredentials] Account '%s' is not locked to country", accountInfo->Login.c_str());
+        else if (!accountInfo->LockCountry.empty() && !_ipCountry.empty())
         {
             TC_LOG_DEBUG(LOG_FILTER_BATTLENET, "[Session::HandleVerifyWebCredentials] Account '%s' is locked to country: '%s' Player country is '%s'",
-                _accountInfo->Login.c_str(), _accountInfo->LockCountry.c_str(), _ipCountry.c_str());
+                accountInfo->Login.c_str(), accountInfo->LockCountry.c_str(), _ipCountry.c_str());
 
-            if (_ipCountry != _accountInfo->LockCountry)
+            if (_ipCountry != accountInfo->LockCountry)
                 return ERROR_RISK_ACCOUNT_LOCKED;
         }
     }
 
-    if (!_accountInfo->IsActivated)
+    if (!accountInfo->IsActivated)
     {
-        TC_LOG_DEBUG(LOG_FILTER_BATTLENET, "[Session::HandleVerifyWebCredentials] Account '%s' is not activate", _accountInfo->Login.c_str());
+        TC_LOG_DEBUG(LOG_FILTER_BATTLENET, "[Session::HandleVerifyWebCredentials] Account '%s' is not activate", accountInfo->Login.c_str());
         return ERROR_PARENTAL_CONTROL_RESTRICTION;
     }
     
-    if (_accountInfo->Pid > 0)
+    if (accountInfo->Pid > 0)
     {
         PreparedStatement* stmt = LoginDatabase.GetPreparedStatement(LOGIN_SEL_ACCOUNT_IP_ACCESS);
-        stmt->setUInt32(0, _accountInfo->Pid);
+        stmt->setUInt32(0, accountInfo->Pid);
 
         PreparedQueryResult checkip = LoginDatabase.Query(stmt);
         if (checkip)
@@ -332,21 +335,21 @@ uint32 Battlenet::Session::HandleVerifyWebCredentials(authentication::v1::Verify
    
     
     // If the account is banned, reject the logon attempt
-    if (_accountInfo->IsBanned)
+    if (accountInfo->IsBanned)
     {
-        TC_LOG_DEBUG(LOG_FILTER_BATTLENET, "%s [Session::HandleVerifyWebCredentials] Banned account %s tried to login!", GetClientInfo().c_str(), _accountInfo->Login.c_str());
+        TC_LOG_DEBUG(LOG_FILTER_BATTLENET, "%s [Session::HandleVerifyWebCredentials] Banned account %s tried to login!", GetClientInfo().c_str(), accountInfo->Login.c_str());
         return ERROR_GAME_ACCOUNT_BANNED;
     }
-    else if (_accountInfo->IsSuspended)
+    else if (accountInfo->IsSuspended)
     {
-        TC_LOG_DEBUG(LOG_FILTER_BATTLENET, "%s [Session::HandleVerifyWebCredentials] Temporarily banned account %s tried to login!", GetClientInfo().c_str(), _accountInfo->Login.c_str());
+        TC_LOG_DEBUG(LOG_FILTER_BATTLENET, "%s [Session::HandleVerifyWebCredentials] Temporarily banned account %s tried to login!", GetClientInfo().c_str(), accountInfo->Login.c_str());
         return ERROR_GAME_ACCOUNT_SUSPENDED;
     }
 
-    logonResult.mutable_account_id()->set_low(_accountInfo->Id);
+    logonResult.mutable_account_id()->set_low(accountInfo->Id);
     logonResult.mutable_account_id()->set_high(UI64LIT(0x100000000000000));
     EntityId* gameAccountId = logonResult.add_game_account_id();
-    gameAccountId->set_low(_accountInfo->Id);
+    gameAccountId->set_low(accountInfo->Id);
     gameAccountId->set_high(UI64LIT(0x200000200576F57));
 
     if (!_ipCountry.empty())
@@ -356,6 +359,7 @@ uint32 Battlenet::Session::HandleVerifyWebCredentials(authentication::v1::Verify
     k.SetRand(8 * 64);
     logonResult.set_session_key(k.AsByteArray(64).get(), 64);
 
+    _accountInfo = std::move(accountInfo);
     _authed = true;
 
     Service<authentication::v1::AuthenticationListener>(this).OnLogonComplete(&logonResult);
@@ -364,7 +368,7 @@ uint32 Battlenet::Session::HandleVerifyWebCredentials(authentication::v1::Verify
 
 uint32 Battlenet::Session::HandleGetAccountState(account::v1::GetAccountStateRequest const* request, account::v1::GetAccountStateResponse* response)
 {
-    if (!_authed)
+    if (!IsAuthenticated())
     {
         TC_LOG_TRACE(LOG_FILTER_BATTLENET, "%s Battlenet::Session::HandleGetAccountState ERROR_DENIED", GetClientInfo().c_str());
         return ERROR_DENIED;
@@ -384,7 +388,7 @@ uint32 Battlenet::Session::HandleGetAccountState(account::v1::GetAccountStateReq
 
 uint32 Battlenet::Session::HandleGetGameAccountState(account::v1::GetGameAccountStateRequest const* request, account::v1::GetGameAccountStateResponse* response)
 {
-    if (!_authed)
+    if (!IsAuthenticated())
         return ERROR_DENIED;
 
     if (request->options().field_game_level_info())
@@ -418,7 +422,7 @@ std::unordered_map<std::string, Battlenet::Session::ClientRequestHandler> const 
 
 uint32 Battlenet::Session::HandleProcessClientRequest(game_utilities::v1::ClientRequest const* request, game_utilities::v1::ClientResponse* response)
 {
-    if (!_authed)
+    if (!IsAuthenticated())
     {
         TC_LOG_ERROR(LOG_FILTER_BATTLENET, "%s sent ClientRequest with ERROR_DENIED", GetClientInfo().c_str());
         return ERROR_DENIED;
@@ -709,7 +713,7 @@ uint32 Battlenet::Session::JoinRealm(std::unordered_map<std::string, Variant con
 
 uint32 Battlenet::Session::HandleGetAllValuesForAttribute(game_utilities::v1::GetAllValuesForAttributeRequest const* request, game_utilities::v1::GetAllValuesForAttributeResponse* response)
 {
-    if (!_authed)
+    if (!IsAuthenticated())
     {
         TC_LOG_TRACE(LOG_FILTER_BATTLENET, "%s Battlenet::Session::HandleGetAllValuesForAttribute ERROR_DENIED", GetClientInfo().c_str());
         return ERROR_DENIED;

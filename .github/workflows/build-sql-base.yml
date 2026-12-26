@@ -58,6 +58,7 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "$RUNNER_TEMP/felsoria-rest-workers-test"
           python3 .github/scripts/test-login-rest-soap-cleanup.py --sanitizers
           python3 .github/scripts/test-rest-address-selection.py --sanitizers
+          python3 .github/scripts/test-bnet-session-state.py --sanitizers
           python3 .github/scripts/test-publish-sql-release.py
           python3 .github/scripts/test-battlepet-release.py
 
