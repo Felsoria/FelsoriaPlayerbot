@@ -135,7 +135,12 @@ boost::asio::ip::tcp::endpoint const& LoginRESTService::GetAddressForClient(boos
     else if (_localAddress.address().is_loopback())
         return _externalAddress;
 
-    if (boost::asio::ip::address_v4::netmask(_localAddress.address().to_v4()).to_ulong() & address.to_v4().to_ulong())
+    if (!address.is_v4())
+        return _externalAddress;
+
+    auto const local = _localAddress.address().to_v4();
+    auto const mask = boost::asio::ip::address_v4::netmask(local).to_ulong();
+    if ((local.to_ulong() & mask) == (address.to_v4().to_ulong() & mask))
         return _localAddress;
 
     return _externalAddress;
