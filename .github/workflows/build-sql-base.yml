@@ -43,6 +43,8 @@ jobs:
           python3 .github/scripts/test-synchronized-queue-freeze.py --sanitizers
           python3 .github/scripts/test-task-scheduler-async.py --sanitizers
           python3 .github/scripts/test-function-processor-queue.py --sanitizers
+          g++ -std=c++14 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -I src/common/Utilities .github/scripts/test-interval-timer.cpp -o "$RUNNER_TEMP/felsoria-interval-timer-test"
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "$RUNNER_TEMP/felsoria-interval-timer-test"
           python3 .github/scripts/test-map-freeze-fail-stop.py --sanitizers
           g++ -std=c++14 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -I src/server/game/PlayerBot .github/scripts/test-dynamic-party-lifetime.cpp -o "$RUNNER_TEMP/felsoria-party-lifetime-test"
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "$RUNNER_TEMP/felsoria-party-lifetime-test"

@@ -67,14 +67,14 @@ struct IntervalTimer
     void Reset()
     {
         if (_current >= _interval)
-            _current %= _interval;
+            _current = _interval ? _current % _interval : 0;
     }
 
     bool OnTimerPassReset()
     {
         if (_current >= _interval)
         {
-            _current %= _interval;
+            _current = _interval ? _current % _interval : 0;
             return true;
         }
 
