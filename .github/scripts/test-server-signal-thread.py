@@ -77,6 +77,11 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--sanitizers', action='store_true')
     args = cli.parse_args()
+    # The former signal wait kept the network executor alive during DB startup.
+    # Its replacement must be registered before any network run thread starts.
+    for server in ['worldserver', 'bnetserver']:
+        source = (ROOT / 'src/server' / server / 'Main.cpp').read_text()
+        assert source.index('boost::asio::io_service::work networkWork(_ioService);') < source.index('std::vector<std::thread> threadPool;')
     with tempfile.TemporaryDirectory(prefix='felsoria-signal-owner-') as name:
         tmp = Path(name)
         for directory, header in [('Utilities', 'ServerSignalThread.h'), ('Database', 'DatabaseReconnectControl.h')]:
