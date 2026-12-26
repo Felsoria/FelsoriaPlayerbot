@@ -164,6 +164,8 @@ int main(int argc, char** argv)
     if (!listener)
         return 1;
 
+    // Keep network dispatch alive while startup has not registered its timers/listeners yet.
+    boost::asio::io_service::work networkWork(_ioService);
     boost::asio::io_service signalService;
     boost::asio::signal_set signals(signalService, SIGINT, SIGTERM);
 #if PLATFORM == TC_PLATFORM_WINDOWS
