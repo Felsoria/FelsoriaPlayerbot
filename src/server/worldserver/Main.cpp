@@ -612,7 +612,7 @@ void FreezeDetectorHandler(const boost::system::error_code& error)
                         if (Map* instanced = iter->second)
                         {
                             uint32 lastMsTime = _lastZoneChangeMsTime[instanced->GetInstanceId()];
-                            uint32 mapLoopCounter = instanced->m_mapLoopCounter;
+                            uint32 mapLoopCounter = instanced->m_mapLoopCounter.load(std::memory_order_relaxed);
                             if (_zoneLoopCounter[instanced->GetInstanceId()] != mapLoopCounter || !mapLoopCounter)
                             {
                                 _lastZoneChangeMsTime[instanced->GetInstanceId()] = curtime;
@@ -659,7 +659,7 @@ void FreezeDetectorHandler(const boost::system::error_code& error)
                 }
                 else
                 {
-                    uint32 mapLoopCounter = map->m_mapLoopCounter;
+                    uint32 mapLoopCounter = map->m_mapLoopCounter.load(std::memory_order_relaxed);
                     if (_mapLoopCounter[i] != mapLoopCounter)
                     {
                         _lastMapChangeMsTime[i] = curtime;

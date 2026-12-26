@@ -5398,7 +5398,7 @@ void Map::UpdateLoop(volatile uint32 _mapID)
 
         try
         {
-            m_mapLoopCounter++;
+            m_mapLoopCounter.fetch_add(1, std::memory_order_relaxed);
             uint32 slepp = sWorld->getIntConfig(CONFIG_INTERVAL_MAP_SESSION_UPDATE);
             // Felsoria/Titans: an empty instanceable map should idle too.
             if (!CanCreatedZone() && IsIdle())

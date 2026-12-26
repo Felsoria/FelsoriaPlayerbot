@@ -39,6 +39,7 @@ jobs:
           python3 .github/scripts/test-transaction-errors.py --sanitizers
           python3 .github/scripts/test-db-reconnect-stop.py --sanitizers
           python3 .github/scripts/test-server-signal-thread.py --sanitizers
+          python3 .github/scripts/test-map-heartbeat.py --sanitizers
           g++ -std=c++14 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -I src/server/game/PlayerBot .github/scripts/test-dynamic-party-lifetime.cpp -o "$RUNNER_TEMP/felsoria-party-lifetime-test"
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "$RUNNER_TEMP/felsoria-party-lifetime-test"
           python3 .github/scripts/test-instance-reset-lock.py --sanitizers
