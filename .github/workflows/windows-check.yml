@@ -108,6 +108,16 @@ jobs:
           }
           "OPENSSL_ROOT_DIR=$sdk" >> $env:GITHUB_ENV
 
+      - name: Verify REST address selection with native Boost 1.78
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -version '[17.0,18.0)' -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio 2022 with MSVC was not found.' }
+          & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          python .github/scripts/test-rest-address-selection.py --native-boost --boost-root "$env:BOOST_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'Native REST address selection regression failed.' }
+
       - name: Configure the Developer V2 profile
         shell: powershell
         run: |
