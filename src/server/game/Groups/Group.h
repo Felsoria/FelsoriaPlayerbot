@@ -21,6 +21,7 @@
 
 #include "DBCEnums.h"
 #include "GroupRefManager.h"
+#include "FelsoriaDynamicPartyRegistry.h"
 #include "LootMgr.h"
 #include "SharedDefines.h"
 
@@ -301,6 +302,7 @@ class Group
         ObjectGuid GetLeaderGUID() const;
         ObjectGuid GetGUID() const;
         uint32 GetGUIDLow() const;
+        std::shared_ptr<FelsoriaDynamicPartyRegistry::Lifetime> GetDynamicPartyLifetime() const { return m_dynamicPartyLifetime; }
         const char * GetLeaderName() const;
         LootMethod GetLootMethod() const;
         ObjectGuid GetLooterGuid() const;
@@ -498,6 +500,7 @@ class Group
         BoundInstancesMap   m_boundInstances[MAX_BOUND];
         uint8*              m_subGroupsCounts;
         ObjectGuid          m_guid;
+        std::shared_ptr<FelsoriaDynamicPartyRegistry::Lifetime> m_dynamicPartyLifetime = std::make_shared<FelsoriaDynamicPartyRegistry::Lifetime>();
         uint32              m_maxEnchantingLevel;
         uint32              m_dbStoreId;                    // Represents the ID used in database (Can be reused by other groups if group was disbanded)
         uint8               m_readyCheckCount;

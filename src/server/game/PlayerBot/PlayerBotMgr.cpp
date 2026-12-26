@@ -2493,7 +2493,7 @@ void PlayerBotMgr::SyncDynamicPartyGroup(Group const* group, bool initialOnly)
                 if (!session->IsBotSession() &&
                     std::find(members.begin(), members.end(), member->GetGUIDLow()) != members.end())
                     humans[member->GetGUIDLow()] = session->GetAccountId();
-    if (m_dynamicPartyRegistry.Observe(group->GetGUID().GetCounter(), members, humans))
+    if (m_dynamicPartyRegistry.Observe(group->GetGUID().GetCounter(), group->GetDynamicPartyLifetime(), members, humans))
         TC_LOG_INFO(LOG_FILTER_PLAYER,
             "DYNAMIC_PARTY_MEMBERSHIP group=%u members=%u connected_humans=%u",
             group->GetGUIDLow(), uint32(members.size()), uint32(humans.size()));
@@ -2506,10 +2506,10 @@ void PlayerBotMgr::RemoveDynamicPartyMember(ObjectGuid const& group, ObjectGuid 
             group.GetGUIDLow(), member.GetGUIDLow());
 }
 
-void PlayerBotMgr::ForgetDynamicPartyGroup(ObjectGuid const& group)
+void PlayerBotMgr::ForgetDynamicPartyGroup(Group const* group)
 {
-    if (m_dynamicPartyRegistry.Close(group.GetCounter()))
-        TC_LOG_INFO(LOG_FILTER_PLAYER, "DYNAMIC_PARTY_RELEASE_GROUP group=%u", group.GetGUIDLow());
+    if (group && m_dynamicPartyRegistry.Close(group->GetGUID().GetCounter(), group->GetDynamicPartyLifetime()))
+        TC_LOG_INFO(LOG_FILTER_PLAYER, "DYNAMIC_PARTY_RELEASE_GROUP group=%u", group->GetGUIDLow());
 }
 
 bool PlayerBotMgr::IsDynamicPartyMemberProtected(ObjectGuid const& group, ObjectGuid const& member) const

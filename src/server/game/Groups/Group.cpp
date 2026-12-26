@@ -1047,7 +1047,7 @@ void Group::Disband(bool hideDestroy /* = false */)
 {
     TC_LOG_INFO(LOG_FILTER_PLAYER, "DYNAMIC_PARTY_DISBAND group=%u members=%u refs=%u hide=%u",
         GetGUIDLow(), GetMembersCount(), uint32(m_memberMgr.getSize()), uint32(hideDestroy));
-    sPlayerBotMgr->ForgetDynamicPartyGroup(GetGUID());
+    sPlayerBotMgr->ForgetDynamicPartyGroup(this);
     sScriptMgr->OnGroupDisband(this);
     sLFGListMgr->Remove(GetGUIDLow(), nullptr, false);
 
