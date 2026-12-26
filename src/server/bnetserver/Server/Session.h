@@ -142,6 +142,8 @@ namespace Battlenet
         bool ReadDataHandler();
 
     private:
+        bool IsAuthenticated() const { return _authed && _accountInfo; }
+
         void AsyncWrite(MessageBuffer* packet);
 
         void AsyncHandshake();
