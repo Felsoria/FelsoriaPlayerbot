@@ -315,16 +315,22 @@ void BattlepayManager::ProcessDelivery(Purchase* purchase)
         sScriptMgr->OnBattlePayProductDelivery(_session, product);
 }
 
-bool BattlepayManager::AlreadyOwnProduct(uint32 itemId) const
+bool BattlepayManager::AlreadyOwnProduct(uint32 itemId, uint8 websiteType) const
 {
     auto const& player = _session->GetPlayer();
 
     if (player)
     {
+        if (websiteType == Battlepay::BattlePet)
+        {
+            auto species = sDB2Manager.GetSpeciesByCreatureID(itemId);
+            return !species || player->GetBattlePetCountForSpecies(species->ID) > 0;
+        }
+
         auto itemTemplate = sObjectMgr->GetItemTemplate(itemId);
 
         if (!itemTemplate)
-            return false;
+            return true;
 
         for (auto itr : itemTemplate->Effects)
         {
@@ -426,16 +432,12 @@ auto BattlepayManager::ProductFilter(Product product) -> bool
 
     for (auto& itr : product.Items)
     {
-
-        if (product.WebsiteType == Battlepay::BattlePet ||
-            product.WebsiteType == ItemMount)
-        {
-            // BattlePet ownership check will be handled separately.
-            continue;
-        }
-
-        if (AlreadyOwnProduct(itr.ItemID))
+        if (AlreadyOwnProduct(itr.ItemID, product.WebsiteType))
             return false;
+
+        // Pet products use creature IDs, not item IDs. Mounts retain item restrictions.
+        if (product.WebsiteType == Battlepay::BattlePet)
+            continue;
 
         if (auto itemTemplate = sObjectMgr->GetItemTemplate(itr.ItemID))
         {
@@ -578,16 +580,7 @@ void BattlepayManager::SendProductList()
             //pItem.UnkInt1 = 0;
             //pItem.UnkInt2 = 0;
             //pItem.UnkByte = 0;
-            if (product.WebsiteType == Battlepay::BattlePet)
-            {
-                auto species = sDB2Manager.GetSpeciesByCreatureID(item.ItemID);
-                    pItem.HasPet = species && player &&
-                    player->GetBattlePetCountForSpecies(species->ID) > 0;
-            }
-            else
-            {
-                pItem.HasPet = AlreadyOwnProduct(item.ItemID);
-            }
+            pItem.HasPet = AlreadyOwnProduct(item.ItemID, product.WebsiteType);
             pItem.PetResult = item.PetResult;
 
             auto dataP = WriteDisplayInfo(item.DisplayInfoID, localeIndex);
